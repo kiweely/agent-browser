@@ -32733,3 +32733,149 @@ async fn e2e_type_preserves_selection_and_checks_delivery() {
         &execute_command(&json!({ "id": "close", "action": "close" }), &mut state).await,
     );
 }
+
+/// A substring match that comes first in the page must not win over the
+/// element named exactly what was asked; an exact miss says how to match by
+/// substring.
+#[tokio::test]
+#[ignore]
+async fn e2e_find_role_prefers_whole_name_over_earlier_substring() {
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let html = concat!(
+        "<a href='#t' onclick='window.__clicked=\"transfer\"'>Create Custom Report Transfer</a>",
+        "<a href='#r' onclick='window.__clicked=\"report\"'>Create Custom Report</a>"
+    );
+    let html = format!("data:text/html;base64,{}", STANDARD.encode(html));
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": html }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "getbyrole", "role": "link", "name": "Create Custom Report", "subaction": "click" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "4", "action": "evaluate", "script": "window.__clicked" }),
+        &mut state,
+    )
+    .await;
+    assert_eq!(get_data(&resp)["result"], "report");
+
+    let resp = execute_command(
+        &json!({ "id": "5", "action": "getbyrole", "role": "link", "name": "Create Custom", "exact": true, "subaction": "click" }),
+        &mut state,
+    )
+    .await;
+    let err = resp["error"].as_str().expect("exact miss must fail");
+    assert!(
+        err.contains("Without exact, the name matches as a substring."),
+        "{err}"
+    );
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
+/// A menu or dialog selector that matches nothing accessible, or nothing at
+/// all, shows the overlay that is active now instead of failing.
+#[tokio::test]
+#[ignore]
+async fn e2e_snapshot_overlay_selector_falls_back_to_active_overlay() {
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let html = concat!(
+        "data:text/html,<main aria-hidden='true'><div role='menu' id='m'><div role='menuitem'>Hidden item</div></div></main>",
+        "<section role='dialog' aria-modal='true' aria-label='Review details'>",
+        "<h2>Review details</h2><button>Confirm</button></section>"
+    );
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": html }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    for (id, selector) in [("3", "[role=menu]"), ("4", "[role=\"menu\"]")] {
+        let resp = execute_command(
+            &json!({ "id": id, "action": "snapshot", "selector": selector, "interactive": false }),
+            &mut state,
+        )
+        .await;
+        assert_success(&resp);
+        let snapshot = get_data(&resp)["snapshot"].as_str().unwrap();
+        assert!(
+            snapshot.contains("showing the overlay that is active now"),
+            "{snapshot}"
+        );
+        assert!(snapshot.contains("Confirm"), "{snapshot}");
+        assert!(!snapshot.contains("Hidden item"), "{snapshot}");
+    }
+
+    let resp = execute_command(
+        &json!({ "id": "5", "action": "snapshot", "selector": "[role=alertdialog]", "interactive": false }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert!(get_data(&resp)["snapshot"]
+        .as_str()
+        .unwrap()
+        .contains("Confirm"));
+
+    // A non-overlay selector still fails with the scopes.
+    let resp = execute_command(
+        &json!({ "id": "6", "action": "snapshot", "selector": "#nope", "interactive": false }),
+        &mut state,
+    )
+    .await;
+    assert!(resp["error"].as_str().is_some());
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
+/// Text split across elements reads with line breaks in innerText; a wait for
+/// it written with spaces must still be satisfied.
+#[tokio::test]
+#[ignore]
+async fn e2e_wait_text_ignores_whitespace_differences() {
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": "data:text/html,<div>Report</div><div>Complete</div>" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "wait", "text": "Report Complete", "timeout": 1000 }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}

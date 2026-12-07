@@ -368,6 +368,86 @@ pub async fn stage_snapshot(
 
 const MAX_IFRAME_SNAPSHOT_DEPTH: usize = 4;
 
+/// A selector that names a menu or dialog by role. These widgets open and
+/// close while the agent works, so a miss on one is answered with whatever
+/// overlay the page exposes now instead of an error that forces another call.
+fn is_overlay_selector(selector: &str) -> bool {
+    let s: String = selector
+        .chars()
+        .filter(|c| !matches!(c, '"' | '\'' | ' '))
+        .collect();
+    ["menu", "dialog", "alertdialog"]
+        .iter()
+        .any(|role| s.contains(&format!("[role={role}]")))
+}
+
+/// Top-level menu and dialog nodes of the accessibility tree: the overlays the
+/// page exposes now. A modal removes the page behind it from the tree, so
+/// anything listed here is what the user can act on.
+fn overlay_roots(tree_nodes: &[TreeNode]) -> Vec<usize> {
+    let is_overlay = |i: usize| {
+        matches!(
+            tree_nodes[i].role.as_str(),
+            "dialog" | "alertdialog" | "menu"
+        )
+    };
+    (0..tree_nodes.len())
+        .filter(|&i| is_overlay(i))
+        .filter(|&i| {
+            let mut idx = i;
+            while let Some(p) = tree_nodes[idx].parent_idx {
+                if is_overlay(p) {
+                    return false;
+                }
+                idx = p;
+            }
+            true
+        })
+        .collect()
+}
+
+fn inaccessible_scope_error(selector: &str, tree_nodes: &[TreeNode]) -> String {
+    let mut message = format!(
+        "Selector '{}' matched an element with nothing accessible in it.",
+        selector
+    );
+    // A modal can leave the matched page in the DOM but outside the
+    // accessibility tree. Report the scopes that tree exposes now;
+    // DOM selector suggestions can point back at the inactive page.
+    let mut scopes = Vec::new();
+    for node in tree_nodes {
+        if matches!(
+            node.role.as_str(),
+            "dialog"
+                | "alertdialog"
+                | "main"
+                | "region"
+                | "navigation"
+                | "search"
+                | "banner"
+                | "complementary"
+                | "contentinfo"
+                | "form"
+        ) {
+            let scope = if node.name.is_empty() {
+                node.role.clone()
+            } else {
+                format!("{} {}", node.role, serde_json::json!(node.name))
+            };
+            if !scopes.contains(&scope) {
+                scopes.push(scope);
+            }
+        }
+    }
+    if !scopes.is_empty() {
+        message.push_str(&format!(
+            " Current accessible scopes: {}.",
+            scopes.join("; ")
+        ));
+    }
+    message
+}
+
 pub async fn take_snapshot(
     client: &CdpClient,
     session_id: &str,
@@ -383,20 +463,33 @@ pub async fn take_snapshot(
         .send_command_no_params("Accessibility.enable", Some(session_id))
         .await?;
 
-    let selector_backend_ids: Option<HashMap<i64, usize>> =
-        if let Some(ref selector) = options.selector {
-            let resolved = resolve_selector_backend_ids(client, session_id, selector).await;
-            let _ = client
-                .send_command(
-                    "Runtime.releaseObjectGroup",
-                    Some(serde_json::json!({ "objectGroup": SELECTOR_SCOPE_GROUP })),
-                    Some(session_id),
-                )
-                .await;
-            Some(resolved?)
-        } else {
-            None
-        };
+    let mut overlay_miss: Option<String> = None;
+    let selector_backend_ids: Option<HashMap<i64, usize>> = if let Some(ref selector) =
+        options.selector
+    {
+        let resolved = resolve_selector_backend_ids(client, session_id, selector).await;
+        let _ = client
+            .send_command(
+                "Runtime.releaseObjectGroup",
+                Some(serde_json::json!({ "objectGroup": SELECTOR_SCOPE_GROUP })),
+                Some(session_id),
+            )
+            .await;
+        match resolved {
+            Ok(ids) => Some(ids),
+            // A menu or dialog that is not on the page now: show the overlay
+            // the page exposes instead (see `overlay_roots`).
+            Err(miss)
+                if is_overlay_selector(selector) && miss.contains("did not match any element") =>
+            {
+                overlay_miss = Some(miss);
+                None
+            }
+            Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
 
     let mut visited = HashSet::new();
     let parent_session = match frame_id {
@@ -414,6 +507,7 @@ pub async fn take_snapshot(
         &parent_session,
         options,
         selector_backend_ids.as_ref(),
+        overlay_miss.as_deref(),
         ref_map,
         frame_id,
         iframe_sessions,
@@ -430,6 +524,7 @@ async fn take_snapshot_inner(
     parent_session_id: &str,
     options: &SnapshotOptions,
     selector_backend_ids: Option<&HashMap<i64, usize>>,
+    overlay_miss: Option<&str>,
     ref_map: &mut RefMap,
     frame_id: Option<&str>,
     iframe_sessions: &HashMap<String, String>,
@@ -491,6 +586,7 @@ async fn take_snapshot_inner(
 
     // When a selector is given, find AX nodes whose backendDOMNodeId falls
     // within the target DOM subtree and pick the top-level ones as roots.
+    let mut fallback_note: Option<String> = None;
     let effective_roots = if let Some(id_set) = selector_backend_ids {
         // Mark which tree_nodes belong to the target DOM subtree.
         let in_subtree: Vec<bool> = tree_nodes
@@ -526,48 +622,32 @@ async fn take_snapshot_inner(
         });
 
         if roots.is_empty() {
+            let overlay = overlay_roots(&tree_nodes);
             let selector = options.selector.as_deref().unwrap_or("");
-            let mut message = format!(
-                "Selector '{}' matched an element with nothing accessible in it.",
-                selector
-            );
-            // A modal can leave the matched page in the DOM but outside the
-            // accessibility tree. Report the scopes that tree exposes now;
-            // DOM selector suggestions can point back at the inactive page.
-            let mut scopes = Vec::new();
-            for node in &tree_nodes {
-                if matches!(
-                    node.role.as_str(),
-                    "dialog"
-                        | "alertdialog"
-                        | "main"
-                        | "region"
-                        | "navigation"
-                        | "search"
-                        | "banner"
-                        | "complementary"
-                        | "contentinfo"
-                        | "form"
-                ) {
-                    let scope = if node.name.is_empty() {
-                        node.role.clone()
-                    } else {
-                        format!("{} {}", node.role, serde_json::json!(node.name))
-                    };
-                    if !scopes.contains(&scope) {
-                        scopes.push(scope);
-                    }
-                }
-            }
-            if !scopes.is_empty() {
-                message.push_str(&format!(
-                    " Current accessible scopes: {}.",
-                    scopes.join("; ")
+            if is_overlay_selector(selector) && !overlay.is_empty() {
+                fallback_note = Some(format!(
+                    "Selector '{selector}' matched an element with nothing accessible in it; showing the overlay that is active now."
                 ));
+                overlay
+            } else {
+                return Err(inaccessible_scope_error(selector, &tree_nodes));
             }
-            return Err(message);
+        } else {
+            roots
         }
-        roots
+    } else if let Some(miss) = overlay_miss {
+        let overlay = overlay_roots(&tree_nodes);
+        if overlay.is_empty() {
+            return Err(miss.to_string());
+        }
+        fallback_note = Some(format!(
+            "{}; showing the overlay that is active now.",
+            miss.split(". ")
+                .next()
+                .unwrap_or(miss)
+                .trim_end_matches('.')
+        ));
+        overlay
     } else {
         root_indices
     };
@@ -642,6 +722,10 @@ async fn take_snapshot_inner(
     }
 
     let mut output = String::new();
+    if let Some(note) = &fallback_note {
+        output.push_str(note);
+        output.push('\n');
+    }
     for &root_idx in &effective_roots {
         render_tree(&tree_nodes, root_idx, 0, &mut output, options);
     }
@@ -665,6 +749,7 @@ async fn take_snapshot_inner(
                 session_id,
                 effective_session_id,
                 options,
+                None,
                 None,
                 ref_map,
                 Some(&child_fid),
