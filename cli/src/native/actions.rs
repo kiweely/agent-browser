@@ -9934,8 +9934,8 @@ async fn wait_for_text(
     timeout_ms: u64,
 ) -> Result<(), String> {
     let check_fn = format!(
-        "(document.body.innerText || '').includes({})",
-        serde_json::to_string(text).unwrap_or_default()
+        "((document.body.innerText || '').includes({t}) || (document.body.innerText || '').replace(/\\s+/g, ' ').includes({t}.replace(/\\s+/g, ' ').trim()))",
+        t = serde_json::to_string(text).unwrap_or_default()
     );
     let Err(err) = poll_until_true(client, session_id, &check_fn, timeout_ms).await else {
         return Ok(());
@@ -14261,6 +14261,7 @@ pub(crate) fn find_ax_node_by_role(
     exact: bool,
 ) -> Result<(i64, String), String> {
     let mut matched_without_backend_id = false;
+    let mut first_partial: Option<(i64, String)> = None;
     // `names_seen` keeps first-seen order for the error message; `names_set` makes
     // the dedup check O(1) so a failed name query is linear, not quadratic, in the
     // number of role matches.
@@ -14304,10 +14305,24 @@ pub(crate) fn find_ax_node_by_role(
         }
 
         if let Some(id) = node.backend_d_o_m_node_id {
-            return Ok((id, node_name));
+            // A substring match can precede the element named exactly what the
+            // caller asked for ("Create Custom Report Transfer" before "Create
+            // Custom Report"), so an exact name wins over the first partial one.
+            let whole_name = name.is_none_or(|target| {
+                normalize_ws(&node_name).to_lowercase() == normalize_ws(target).to_lowercase()
+            });
+            if whole_name {
+                return Ok((id, node_name));
+            }
+            first_partial.get_or_insert((id, node_name));
+            continue;
         }
 
         matched_without_backend_id = true;
+    }
+
+    if let Some(found) = first_partial {
+        return Ok(found);
     }
 
     if matched_without_backend_id {
@@ -14333,8 +14348,23 @@ pub(crate) fn find_ax_node_by_role(
             } else {
                 ("s", "have")
             };
+            let partial = if exact {
+                let wanted = normalize_ws(target_name).to_lowercase();
+                names_seen
+                    .iter()
+                    .filter(|n| normalize_ws(n).to_lowercase().contains(&wanted))
+                    .count()
+            } else {
+                0
+            };
+            let hint = if partial > 0 {
+                " Without exact, the name matches as a substring."
+            } else {
+                ""
+            };
             return Err(format!(
-                "{count} element{plural} {verb} role \"{role}\", but none match name \"{target_name}\". Names seen: {shown}",
+                "{count} element{plural} {verb} role \"{role}\", but none match name \"{target_name}\". Names seen: {shown}{hint}",
+                hint = hint,
                 count = role_match_count,
                 plural = plural,
                 verb = verb,
