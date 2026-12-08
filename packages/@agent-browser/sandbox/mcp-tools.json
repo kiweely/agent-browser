@@ -377,7 +377,7 @@
           },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true).",
+            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -1273,7 +1273,7 @@
           },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true).",
+            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -2557,7 +2557,7 @@
           },
           "waitMs": {
             "default": 1500,
-            "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true).",
+            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -2765,7 +2765,7 @@
           },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true).",
+            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"

@@ -863,7 +863,7 @@ fn tools() -> Vec<Value> {
                 "webgpu": { "type": "boolean", "description": "Enable WebGPU (SwiftShader software Vulkan on Linux; no GPU required). Explicit true/false overrides AGENT_BROWSER_WEBGPU and config; omit to use those defaults." },
                 "webmcp": { "type": "boolean", "description": "Enable experimental WebMCP support. Defaults to true for locally launched Chrome; set false to pass --no-webmcp." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After opening and waiting briefly for the page to render, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 1500, "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true)." }
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 1500, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &[],
         ),
@@ -992,7 +992,7 @@ fn tools() -> Vec<Value> {
                 "newTab": { "type": "boolean", "default": false, "description": "Open link targets in a new tab after applying session setup." },
                 "human": { "type": "boolean", "default": false, "description": "Approach the target with seeded, curved mouse movement." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After clicking and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true)." }
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["selector"],
         ),
@@ -1005,7 +1005,7 @@ fn tools() -> Vec<Value> {
                 "text": { "type": "string", "description": "Text to fill." },
                 "pressEnter": { "type": "boolean", "default": false, "description": "Press Enter right after filling (useful for search boxes and prompt pickers)." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After filling (and optional Enter) and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true)." }
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["selector", "text"],
         ),
@@ -1028,7 +1028,7 @@ fn tools() -> Vec<Value> {
             json!({
                 "key": { "type": "string", "description": "Key name such as Enter, Tab, or Control+a." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After pressing and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait before taking the follow-up snapshot (used only when snapshot is true)." }
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["key"],
         ),
@@ -3262,9 +3262,9 @@ fn open_args(arguments: &Value) -> Result<LiteralArgs, ProtocolError> {
 
 fn call_open(arguments: &Value) -> Result<Value, ProtocolError> {
     let (args, literal_start) = open_args(arguments)?;
-    if optional_bool(arguments, "snapshot")?.unwrap_or(false)
-        && args.first().map(String::as_str) == Some("open")
-    {
+    let follow_up = optional_bool(arguments, "snapshot")?.unwrap_or(false)
+        || optional_u64(arguments, "waitMs")?.unwrap_or(0) > 0;
+    if follow_up && args.first().map(String::as_str) == Some("open") {
         return call_action_with_followup_at(arguments, args, literal_start, false, 1500);
     }
     call_cli_tool_at(arguments, args, literal_start, None)
@@ -3532,28 +3532,15 @@ fn call_action_with_followup_at(
     press_enter: bool,
     default_wait_ms: u64,
 ) -> Result<Value, ProtocolError> {
-    let take_snapshot = optional_bool(arguments, "snapshot")?.unwrap_or(false);
-    let wait_ms = optional_u64(arguments, "waitMs")?
-        .unwrap_or(default_wait_ms)
-        .min(10_000);
-    if !press_enter && !take_snapshot {
+    let Some(commands) =
+        followup_commands(arguments, primary.clone(), press_enter, default_wait_ms)?
+    else {
         return call_cli_tool_at(arguments, primary, literal_start, None);
-    }
+    };
 
     validate_arguments_object(arguments)?;
     let session = optional_string(arguments, "session")?;
     let timeout_ms = optional_timeout(arguments)?;
-    let mut commands = vec![primary];
-    if press_enter {
-        commands.push(vec!["press".to_string(), "Enter".to_string()]);
-    }
-    if take_snapshot {
-        if wait_ms > 0 {
-            commands.push(vec!["wait".to_string(), wait_ms.to_string()]);
-        }
-        // Compact tree with interactive=false (omit -i) so field labels, options, and errors reach the model.
-        commands.push(vec!["snapshot".to_string(), "-c".to_string()]);
-    }
     let stdin = serde_json::to_string(&commands)
         .map_err(|e| ProtocolError::invalid_params(format!("commands encode error: {}", e)))?;
     let cli_args = cli_tool_args_at(
@@ -3572,6 +3559,40 @@ fn call_action_with_followup_at(
         ProtocolError::invalid_params(format!("Failed to run agent-browser: {}", e))
     })?;
     Ok(merge_compound_batch_result(run, press_enter))
+}
+
+/// The batch an action with follow-ups runs, or None when the action runs alone.
+/// An explicit waitMs is honored without a snapshot too: callers pass it to let a
+/// slow page settle, and ignoring it returned before the page did (kiweely#7591).
+fn followup_commands(
+    arguments: &Value,
+    primary: Vec<String>,
+    press_enter: bool,
+    default_wait_ms: u64,
+) -> Result<Option<Vec<Vec<String>>>, ProtocolError> {
+    let take_snapshot = optional_bool(arguments, "snapshot")?.unwrap_or(false);
+    let explicit_wait = optional_u64(arguments, "waitMs")?;
+    let wait_ms = if take_snapshot {
+        explicit_wait.unwrap_or(default_wait_ms)
+    } else {
+        explicit_wait.unwrap_or(0)
+    }
+    .min(10_000);
+    if !press_enter && !take_snapshot && wait_ms == 0 {
+        return Ok(None);
+    }
+    let mut commands = vec![primary];
+    if press_enter {
+        commands.push(vec!["press".to_string(), "Enter".to_string()]);
+    }
+    if wait_ms > 0 {
+        commands.push(vec!["wait".to_string(), wait_ms.to_string()]);
+    }
+    if take_snapshot {
+        // Compact tree with interactive=false (omit -i) so field labels, options, and errors reach the model.
+        commands.push(vec!["snapshot".to_string(), "-c".to_string()]);
+    }
+    Ok(Some(commands))
 }
 
 fn merge_compound_batch_result(run: CliRun, press_enter: bool) -> Value {
@@ -5506,6 +5527,51 @@ fn write_json_line(stdout: &mut io::Stdout, value: &Value) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn followup_wait_is_honored_with_or_without_snapshot() {
+        let click = || vec!["click".to_string(), "@e1".to_string()];
+        let wait = |ms: &str| vec!["wait".to_string(), ms.to_string()];
+        let snap = vec!["snapshot".to_string(), "-c".to_string()];
+        let enter = vec!["press".to_string(), "Enter".to_string()];
+        let cases = [
+            (json!({}), false, None),
+            (json!({ "waitMs": 0 }), false, None),
+            (
+                json!({ "waitMs": 3000 }),
+                false,
+                Some(vec![click(), wait("3000")]),
+            ),
+            (
+                json!({ "waitMs": 99999 }),
+                false,
+                Some(vec![click(), wait("10000")]),
+            ),
+            (
+                json!({ "snapshot": true }),
+                false,
+                Some(vec![click(), wait("600"), snap.clone()]),
+            ),
+            (
+                json!({ "snapshot": true, "waitMs": 0 }),
+                false,
+                Some(vec![click(), snap.clone()]),
+            ),
+            (json!({}), true, Some(vec![click(), enter.clone()])),
+            (
+                json!({ "waitMs": 8000 }),
+                true,
+                Some(vec![click(), enter.clone(), wait("8000")]),
+            ),
+        ];
+        for (args, press_enter, expected) in cases {
+            assert_eq!(
+                followup_commands(&args, click(), press_enter, 600).unwrap(),
+                expected,
+                "args {args} press_enter {press_enter}"
+            );
+        }
+    }
+
     #[test]
     fn tool_text_keeps_response_warnings() {
         let value = json!({ "success": true, "data": { "url": "about:blank" },
