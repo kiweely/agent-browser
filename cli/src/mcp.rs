@@ -863,7 +863,10 @@ fn tools() -> Vec<Value> {
                 "webgpu": { "type": "boolean", "description": "Enable WebGPU (SwiftShader software Vulkan on Linux; no GPU required). Explicit true/false overrides AGENT_BROWSER_WEBGPU and config; omit to use those defaults." },
                 "webmcp": { "type": "boolean", "description": "Enable experimental WebMCP support. Defaults to true for locally launched Chrome; set false to pass --no-webmcp." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After opening and waiting briefly for the page to render, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 1500, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
+                "snapshotSelector": { "type": "string", "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size." },
+                "snapshotDelta": { "type": "boolean", "default": false, "description": "Return only the diff against the previous snapshot (used when snapshot is true)." },
+                "waitIdle": { "type": "boolean", "default": false, "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs." },
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 1500, "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &[],
         ),
@@ -992,7 +995,10 @@ fn tools() -> Vec<Value> {
                 "newTab": { "type": "boolean", "default": false, "description": "Open link targets in a new tab after applying session setup." },
                 "human": { "type": "boolean", "default": false, "description": "Approach the target with seeded, curved mouse movement." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After clicking and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
+                "snapshotSelector": { "type": "string", "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size." },
+                "snapshotDelta": { "type": "boolean", "default": false, "description": "Return only the diff against the previous snapshot (used when snapshot is true)." },
+                "waitIdle": { "type": "boolean", "default": false, "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs." },
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["selector"],
         ),
@@ -1005,7 +1011,10 @@ fn tools() -> Vec<Value> {
                 "text": { "type": "string", "description": "Text to fill." },
                 "pressEnter": { "type": "boolean", "default": false, "description": "Press Enter right after filling (useful for search boxes and prompt pickers)." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After filling (and optional Enter) and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
+                "snapshotSelector": { "type": "string", "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size." },
+                "snapshotDelta": { "type": "boolean", "default": false, "description": "Return only the diff against the previous snapshot (used when snapshot is true)." },
+                "waitIdle": { "type": "boolean", "default": false, "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs." },
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["selector", "text"],
         ),
@@ -1028,7 +1037,10 @@ fn tools() -> Vec<Value> {
             json!({
                 "key": { "type": "string", "description": "Key name such as Enter, Tab, or Control+a." },
                 "snapshot": { "type": "boolean", "default": false, "description": "After pressing and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs." },
-                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
+                "snapshotSelector": { "type": "string", "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size." },
+                "snapshotDelta": { "type": "boolean", "default": false, "description": "Return only the diff against the previous snapshot (used when snapshot is true)." },
+                "waitIdle": { "type": "boolean", "default": false, "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs." },
+                "waitMs": { "type": "integer", "minimum": 0, "maximum": 10000, "default": 600, "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given." }
             }),
             &["key"],
         ),
@@ -1094,7 +1106,8 @@ fn tools() -> Vec<Value> {
                 "quality": { "type": "integer", "minimum": 0, "maximum": 100, "description": "JPEG quality." },
                 "screenshotDir": { "type": "string", "description": "Default output directory when path is omitted." },
                 "ifChanged": { "type": "boolean", "default": false, "description": "Recommended for repeated captures to save tokens: return image content only when pixels changed." },
-                "threshold": { "type": "number", "minimum": 0, "maximum": 1, "description": "Maximum changed-pixel ratio to treat as unchanged. Implies ifChanged." }
+                "threshold": { "type": "number", "minimum": 0, "maximum": 1, "description": "Maximum changed-pixel ratio to treat as unchanged. Implies ifChanged." },
+                "inlineImage": { "type": "boolean", "default": true, "description": "Include base64 image content in the MCP response. Set false to save to disk only and avoid vision token overhead." }
             }),
             &[],
         ),
@@ -3571,6 +3584,7 @@ fn followup_commands(
     default_wait_ms: u64,
 ) -> Result<Option<Vec<Vec<String>>>, ProtocolError> {
     let take_snapshot = optional_bool(arguments, "snapshot")?.unwrap_or(false);
+    let wait_idle = optional_bool(arguments, "waitIdle")?.unwrap_or(false);
     let explicit_wait = optional_u64(arguments, "waitMs")?;
     let wait_ms = if take_snapshot {
         explicit_wait.unwrap_or(default_wait_ms)
@@ -3578,19 +3592,41 @@ fn followup_commands(
         explicit_wait.unwrap_or(0)
     }
     .min(10_000);
-    if !press_enter && !take_snapshot && wait_ms == 0 {
+    if !press_enter && !take_snapshot && !wait_idle && wait_ms == 0 {
         return Ok(None);
     }
+    let snapshot_selector = optional_string(arguments, "snapshotSelector")?;
+    let snapshot_delta = optional_bool(arguments, "snapshotDelta")?.unwrap_or(false);
     let mut commands = vec![primary];
     if press_enter {
         commands.push(vec!["press".to_string(), "Enter".to_string()]);
     }
-    if wait_ms > 0 {
+    if wait_idle {
+        let idle_timeout = explicit_wait
+            .map(|ms| ms.min(10_000))
+            .unwrap_or(4_000)
+            .max(250);
+        commands.push(vec![
+            "wait".to_string(),
+            "--load".to_string(),
+            "networkidle".to_string(),
+            "--timeout".to_string(),
+            idle_timeout.to_string(),
+        ]);
+    } else if wait_ms > 0 {
         commands.push(vec!["wait".to_string(), wait_ms.to_string()]);
     }
     if take_snapshot {
         // Compact tree with interactive=false (omit -i) so field labels, options, and errors reach the model.
-        commands.push(vec!["snapshot".to_string(), "-c".to_string()]);
+        let mut snap = vec!["snapshot".to_string(), "-c".to_string()];
+        if let Some(sel) = snapshot_selector {
+            snap.push("-s".to_string());
+            snap.push(sel);
+        }
+        if snapshot_delta {
+            snap.push("--delta".to_string());
+        }
+        commands.push(snap);
     }
     Ok(Some(commands))
 }
@@ -3903,8 +3939,19 @@ fn call_wait_download(arguments: &Value) -> Result<Value, ProtocolError> {
 }
 
 fn call_screenshot(arguments: &Value) -> Result<Value, ProtocolError> {
+    let inline_image = optional_bool(arguments, "inlineImage")?.unwrap_or(true);
     let (args, literal_start) = screenshot_command_args(arguments)?;
-    call_cli_tool_at(arguments, args, literal_start, None)
+    let mut result = call_cli_tool_at(arguments, args, literal_start, None)?;
+    if !inline_image {
+        strip_inline_image(&mut result);
+    }
+    Ok(result)
+}
+
+fn strip_inline_image(result: &mut Value) {
+    if let Some(content) = result.get_mut("content").and_then(Value::as_array_mut) {
+        content.retain(|item| item.get("type").and_then(Value::as_str) != Some("image"));
+    }
 }
 
 fn screenshot_command_args(arguments: &Value) -> Result<LiteralArgs, ProtocolError> {
@@ -9154,5 +9201,60 @@ mod flag_shaped_values {
                 );
             }
         }
+    }
+
+    #[test]
+    fn followup_commands_support_wait_idle_and_scoped_delta_snapshots() {
+        let cmds = followup_commands(
+            &json!({
+                "snapshot": true,
+                "snapshotSelector": "[role=dialog]",
+                "snapshotDelta": true,
+                "waitIdle": true,
+                "waitMs": 3000
+            }),
+            vec!["click".into(), "@e5".into()],
+            false,
+            600,
+        )
+        .unwrap()
+        .expect("compound batch");
+        assert_eq!(
+            cmds,
+            vec![
+                vec!["click", "@e5"],
+                vec!["wait", "--load", "networkidle", "--timeout", "3000"],
+                vec!["snapshot", "-c", "-s", "[role=dialog]", "--delta"],
+            ]
+        );
+
+        let idle_only = followup_commands(
+            &json!({ "waitIdle": true }),
+            vec!["click".into(), "@e5".into()],
+            false,
+            600,
+        )
+        .unwrap()
+        .expect("waitIdle alone triggers batch");
+        assert_eq!(
+            idle_only,
+            vec![
+                vec!["click", "@e5"],
+                vec!["wait", "--load", "networkidle", "--timeout", "4000"],
+            ]
+        );
+    }
+
+    #[test]
+    fn strip_inline_image_removes_only_image_blocks() {
+        let mut res = json!({
+            "content": [
+                { "type": "text", "text": "saved to /tmp/shot.png" },
+                { "type": "image", "mimeType": "image/png", "data": "AAAA" }
+            ]
+        });
+        strip_inline_image(&mut res);
+        assert_eq!(res["content"].as_array().unwrap().len(), 1);
+        assert_eq!(res["content"][0]["type"], "text");
     }
 }
