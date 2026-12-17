@@ -375,9 +375,23 @@
             "description": "After clicking and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs.",
             "type": "boolean"
           },
+          "snapshotDelta": {
+            "default": false,
+            "description": "Return only the diff against the previous snapshot (used when snapshot is true).",
+            "type": "boolean"
+          },
+          "snapshotSelector": {
+            "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size.",
+            "type": "string"
+          },
+          "waitIdle": {
+            "default": false,
+            "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs.",
+            "type": "boolean"
+          },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
+            "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -1267,13 +1281,27 @@
             "description": "After filling (and optional Enter) and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs.",
             "type": "boolean"
           },
+          "snapshotDelta": {
+            "default": false,
+            "description": "Return only the diff against the previous snapshot (used when snapshot is true).",
+            "type": "boolean"
+          },
+          "snapshotSelector": {
+            "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size.",
+            "type": "string"
+          },
           "text": {
             "description": "Text to fill.",
             "type": "string"
           },
+          "waitIdle": {
+            "default": false,
+            "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs.",
+            "type": "boolean"
+          },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
+            "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -2545,6 +2573,15 @@
             "description": "After opening and waiting briefly for the page to render, return a compact accessibility snapshot with labels and refs.",
             "type": "boolean"
           },
+          "snapshotDelta": {
+            "default": false,
+            "description": "Return only the diff against the previous snapshot (used when snapshot is true).",
+            "type": "boolean"
+          },
+          "snapshotSelector": {
+            "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size.",
+            "type": "string"
+          },
           "timeoutMs": {
             "default": 120000,
             "description": "Maximum time to wait for this tool call.",
@@ -2555,9 +2592,14 @@
             "description": "URL to open. Omit to launch about:blank.",
             "type": "string"
           },
+          "waitIdle": {
+            "default": false,
+            "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs.",
+            "type": "boolean"
+          },
           "waitMs": {
             "default": 1500,
-            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
+            "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -2763,9 +2805,23 @@
             "description": "After pressing and waiting briefly for the page to settle, return a compact accessibility snapshot with labels and refs.",
             "type": "boolean"
           },
+          "snapshotDelta": {
+            "default": false,
+            "description": "Return only the diff against the previous snapshot (used when snapshot is true).",
+            "type": "boolean"
+          },
+          "snapshotSelector": {
+            "description": "Optional CSS selector scoping the follow-up snapshot (e.g. [role=dialog]) to cut token size.",
+            "type": "string"
+          },
+          "waitIdle": {
+            "default": false,
+            "description": "Wait for networkidle (bounded by waitMs or 4000ms) instead of sleeping blindly for waitMs.",
+            "type": "boolean"
+          },
           "waitMs": {
             "default": 600,
-            "description": "Milliseconds to wait after the action before returning, so a slow page can settle. With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
+            "description": "Milliseconds to wait after the action before returning (or timeout when waitIdle is true). With snapshot true the wait comes before the snapshot and defaults as shown; without it, the tool waits only when waitMs is given.",
             "maximum": 10000,
             "minimum": 0,
             "type": "integer"
@@ -3289,6 +3345,11 @@
           "ifChanged": {
             "default": false,
             "description": "Recommended for repeated captures to save tokens: return image content only when pixels changed.",
+            "type": "boolean"
+          },
+          "inlineImage": {
+            "default": true,
+            "description": "Include base64 image content in the MCP response. Set false to save to disk only and avoid vision token overhead.",
             "type": "boolean"
           },
           "path": {
