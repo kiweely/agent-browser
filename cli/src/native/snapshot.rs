@@ -1304,7 +1304,10 @@ async fn resolve_selector_backend_ids(
 
     let mut ids: HashMap<i64, usize> = HashMap::new();
     for (match_index, describe) in describes.into_iter().enumerate() {
-        if let Some(root_node) = describe?.get("node") {
+        // A page that detaches a matched node while the others are described
+        // loses only that node, not the whole snapshot.
+        let Ok(describe) = describe else { continue };
+        if let Some(root_node) = describe.get("node") {
             let mut subtree = std::collections::HashSet::new();
             collect_backend_node_ids(root_node, &mut subtree);
             for id in subtree {
