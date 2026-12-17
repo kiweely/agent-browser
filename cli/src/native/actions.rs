@@ -8764,6 +8764,51 @@ pub(crate) fn snapshot_response(
     Ok(response)
 }
 
+/// The changed runs of lines between two trees. `startLine` and `deleteCount`
+/// address the previous tree (zero-based); apply the hunks last to first.
+fn tree_line_hunks(before: &str, after: &str) -> Vec<Value> {
+    use similar::{DiffOp, TextDiff};
+    let before_lines: Vec<&str> = before.split('\n').collect();
+    let after_lines: Vec<&str> = after.split('\n').collect();
+    let diff = TextDiff::from_slices(&before_lines, &after_lines);
+    let mut hunks = Vec::new();
+    let mut open: Option<(usize, usize, Vec<&str>)> = None;
+    for op in diff.ops() {
+        let (old_start, deleted, new_start, inserted) = match *op {
+            DiffOp::Equal { .. } => {
+                if let Some((start, count, lines)) = open.take() {
+                    hunks.push(json!({ "startLine": start, "deleteCount": count, "lines": lines }));
+                }
+                continue;
+            }
+            DiffOp::Delete {
+                old_index,
+                old_len,
+                new_index,
+            } => (old_index, old_len, new_index, 0),
+            DiffOp::Insert {
+                old_index,
+                new_index,
+                new_len,
+            } => (old_index, 0, new_index, new_len),
+            DiffOp::Replace {
+                old_index,
+                old_len,
+                new_index,
+                new_len,
+            } => (old_index, old_len, new_index, new_len),
+        };
+        let hunk = open.get_or_insert((old_start, 0, Vec::new()));
+        hunk.1 += deleted;
+        hunk.2
+            .extend_from_slice(&after_lines[new_start..new_start + inserted]);
+    }
+    if let Some((start, count, lines)) = open {
+        hunks.push(json!({ "startLine": start, "deleteCount": count, "lines": lines }));
+    }
+    hunks
+}
+
 fn snapshot_delta_response(
     previous: &SnapshotRevision,
     revision: u64,
@@ -8803,32 +8848,17 @@ fn snapshot_delta_response(
     }
 
     // Ref metadata contains only role/name, so it cannot describe checkbox
-    // state, text, values, hierarchy, or ordering. Include an exact tree splice
+    // state, text, values, hierarchy, or ordering. Include exact line hunks
     // alongside ref operations so every accepted revision can be reconstructed.
-    let before_lines: Vec<&str> = previous.tree.split('\n').collect();
-    let after_lines: Vec<&str> = tree.split('\n').collect();
-    let prefix = before_lines
-        .iter()
-        .zip(&after_lines)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let suffix = before_lines[prefix..]
-        .iter()
-        .rev()
-        .zip(after_lines[prefix..].iter().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let tree_change = json!({
-        "startLine": prefix,
-        "deleteCount": before_lines.len() - prefix - suffix,
-        "lines": after_lines[prefix..after_lines.len() - suffix],
-    });
+    // One hunk per run of changed lines: a change near the top and another near
+    // the bottom of a page must not carry everything between them.
+    let tree_changes = tree_line_hunks(&previous.tree, tree);
     let delta = json!({
         "kind": "delta",
         "baseRevision": previous.revision,
         "revision": revision,
         "changes": changes,
-        "treeChange": tree_change,
+        "treeChanges": tree_changes,
     });
     let delta_size = serde_json::to_vec(&delta).map_or(usize::MAX, |bytes| bytes.len());
     if delta_size >= tree.len().saturating_mul(7) / 10 {
@@ -24205,20 +24235,65 @@ printf '%s' '{"protocol":"agent-browser.plugin.v1","success":true,"data":{}}'
         for current in [after, before.replace("[ref=e2]", "[ref=e2] [checked]")] {
             let result = snapshot_delta_response(&previous, 2, &current, &refs, &previous.url);
             assert_eq!(result["snapshot"]["kind"], "delta");
-            let patch = &result["snapshot"]["treeChange"];
-            let start = patch["startLine"].as_u64().unwrap() as usize;
-            let count = patch["deleteCount"].as_u64().unwrap() as usize;
             let mut reconstructed: Vec<&str> = before.split('\n').collect();
-            reconstructed.splice(
+            for patch in result["snapshot"]["treeChanges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .rev()
+            {
+                let start = patch["startLine"].as_u64().unwrap() as usize;
+                let count = patch["deleteCount"].as_u64().unwrap() as usize;
+                reconstructed.splice(
+                    start..start + count,
+                    patch["lines"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_str().unwrap()),
+                );
+            }
+            assert_eq!(reconstructed.join("\n"), current);
+        }
+    }
+
+    #[test]
+    fn snapshot_delta_stays_small_when_a_page_changes_at_both_ends() {
+        let middle = "- button \"Unchanged\" [ref=e99]\n".repeat(60);
+        let before = format!("- button \"Menu\" [expanded=false, ref=e1]\n{middle}- main");
+        let after = format!(
+            "- button \"Menu\" [expanded=true, ref=e1]\n{middle}- main\n- menuitem \"One\" [ref=e2]"
+        );
+        let previous = SnapshotRevision {
+            revision: 1,
+            url: "about:blank".into(),
+            options: "{}".into(),
+            tree: before.clone(),
+            refs: serde_json::from_value(json!({"e1": {"role": "button", "name": "Menu"}}))
+                .unwrap(),
+        };
+        let refs: serde_json::Map<String, Value> = serde_json::from_value(
+            json!({"e1": {"role": "button", "name": "Menu"}, "e2": {"role": "menuitem", "name": "One"}}),
+        )
+        .unwrap();
+        let result = snapshot_delta_response(&previous, 2, &after, &refs, &previous.url);
+        assert_eq!(result["snapshot"]["kind"], "delta");
+        let hunks = result["snapshot"]["treeChanges"].as_array().unwrap();
+        assert_eq!(hunks.len(), 2);
+        let mut rebuilt: Vec<&str> = before.split('\n').collect();
+        for hunk in hunks.iter().rev() {
+            let start = hunk["startLine"].as_u64().unwrap() as usize;
+            let count = hunk["deleteCount"].as_u64().unwrap() as usize;
+            rebuilt.splice(
                 start..start + count,
-                patch["lines"]
+                hunk["lines"]
                     .as_array()
                     .unwrap()
                     .iter()
                     .map(|v| v.as_str().unwrap()),
             );
-            assert_eq!(reconstructed.join("\n"), current);
         }
+        assert_eq!(rebuilt.join("\n"), after);
     }
 
     #[test]

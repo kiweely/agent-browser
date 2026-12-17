@@ -979,7 +979,7 @@ fn tools() -> Vec<Value> {
                 "depth": { "type": "integer", "minimum": 0, "description": "Limit tree depth." },
                 "selector": { "type": "string", "description": "Scope the snapshot to every element matching a CSS selector." },
                 "includeUrls": { "type": "boolean", "default": false, "description": "Include href URLs on links." },
-                "delta": { "type": "boolean", "default": false, "description": "Return full state once, then unchanged or bounded structural deltas. Apply changes to refs and treeChange (zero-based startLine, deleteCount, lines) to the previous tree." },
+                "delta": { "type": "boolean", "default": false, "description": "Return full state once, then unchanged or bounded structural deltas. Apply changes to refs and treeChanges (hunks of zero-based startLine, deleteCount, lines against the previous tree, applied last to first) to the previous tree." },
                 "full": { "type": "boolean", "default": false, "description": "Force full state while updating the delta baseline." }
             }),
             &[],
@@ -8428,7 +8428,7 @@ mod snapshot_delta_schema_tests {
             snapshot["inputSchema"]["properties"]["delta"]["description"]
                 .as_str()
                 .unwrap()
-                .contains("treeChange")
+                .contains("treeChanges")
         );
         let args = vec!["snapshot".to_string(), "--delta".to_string()];
         let flags = crate::flags::parse_flags(&args);
