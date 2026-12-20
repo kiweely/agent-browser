@@ -385,7 +385,10 @@ pub async fn type_text_into_active_context(
     let delay = delay_ms.unwrap_or(0);
 
     for ch in text.chars() {
-        if matches!(ch, '\n' | '\r' | '\t') {
+        if ch.is_ascii_graphic() || matches!(ch, ' ' | '\n' | '\r' | '\t') {
+            // A keyboard produces keydown, keypress, beforeinput, input and keyup, and pages
+            // that handle the key themselves (Workday's segmented date boxes read keydown and
+            // ignore input events) only see a typed character when all of them arrive.
             let (key, code, key_code) = char_to_key_info(ch);
             let text_str = key_text(&key);
             client
@@ -422,9 +425,8 @@ pub async fn type_text_into_active_context(
                 )
                 .await?;
         } else {
-            // VS Code/Electron webviews reject repeated dispatchKeyEvent calls
-            // carrying printable `text`. Insert printable characters directly
-            // and reserve key events for controls like Enter and Tab.
+            // A character with no key on the US layout (or a control character) reaches a page the way an input method
+            // delivers it: as inserted text, with no key events.
             client
                 .send_command_typed::<_, Value>(
                     "Input.insertText",
