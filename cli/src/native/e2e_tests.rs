@@ -138,6 +138,120 @@ async fn e2e_empty_table_cell_refs_resolve() {
     assert_success(&resp);
 }
 
+#[tokio::test]
+#[ignore]
+async fn e2e_keyboard_type_sends_the_key_events_a_keyboard_sends() {
+    // Three one-box-per-segment date inputs like Workday's: a box takes a digit only from its
+    // keydown, and moves on by itself once full. Text inserted without key events leaves them empty.
+    let html = r#"<!doctype html><input id="mm" placeholder="MM"><input id="dd" placeholder="DD"><input id="yyyy" placeholder="YYYY">
+<input id="plain"><script>
+window.__events = [];
+const boxes = [['mm', 2, 'dd'], ['dd', 2, 'yyyy'], ['yyyy', 4, null]];
+for (const [id, size, next] of boxes) {
+  const box = document.getElementById(id);
+  box.addEventListener('keydown', (e) => {
+    if (!/^[0-9]$/.test(e.key)) return;
+    e.preventDefault();
+    if (box.value.length < size) box.value += e.key;
+    if (box.value.length === size && next) document.getElementById(next).focus();
+  });
+  box.addEventListener('beforeinput', (e) => e.preventDefault());
+}
+const plain = document.getElementById('plain');
+for (const type of ['keydown', 'keypress', 'beforeinput', 'input', 'keyup']) {
+  plain.addEventListener(type, () => window.__events.push(type));
+}
+</script>"#;
+    let url = format!("data:text/html;base64,{}", STANDARD.encode(html));
+    let mut state = DaemonState::new();
+    assert_success(
+        &execute_command(
+            &json!({ "id": "1", "action": "launch", "headless": true }),
+            &mut state,
+        )
+        .await,
+    );
+    assert_success(
+        &execute_command(
+            &json!({ "id": "2", "action": "navigate", "url": url }),
+            &mut state,
+        )
+        .await,
+    );
+
+    assert_evaluate(
+        &mut state,
+        "focus-mm",
+        "(() => { document.getElementById('mm').focus(); return true; })()",
+        json!(true),
+    )
+    .await;
+    assert_success(
+        &execute_command(
+            &json!({ "id": "3", "action": "keyboard", "subaction": "type", "text": "01012000" }),
+            &mut state,
+        )
+        .await,
+    );
+    assert_evaluate(
+        &mut state,
+        "date-values",
+        "['mm', 'dd', 'yyyy'].map((id) => document.getElementById(id).value).join('/')",
+        json!("01/01/2000"),
+    )
+    .await;
+
+    // An ordinary input still receives the text, with the events a keyboard sends for each character.
+    assert_evaluate(
+        &mut state,
+        "focus-plain",
+        "(() => { document.getElementById('plain').focus(); return true; })()",
+        json!(true),
+    )
+    .await;
+    assert_success(
+        &execute_command(
+            &json!({ "id": "4", "action": "keyboard", "subaction": "type", "text": "Ab 1!@" }),
+            &mut state,
+        )
+        .await,
+    );
+    assert_evaluate(
+        &mut state,
+        "plain-value",
+        "document.getElementById('plain').value",
+        json!("Ab 1!@"),
+    )
+    .await;
+    assert_evaluate(
+        &mut state,
+        "plain-events",
+        "[...new Set(window.__events)].join(',')",
+        json!("keydown,keypress,beforeinput,input,keyup"),
+    )
+    .await;
+
+    // A character with no key on the layout is still entered.
+    assert_success(
+        &execute_command(
+            &json!({ "id": "5", "action": "keyboard", "subaction": "type", "text": "é" }),
+            &mut state,
+        )
+        .await,
+    );
+    assert_evaluate(
+        &mut state,
+        "plain-accent",
+        "document.getElementById('plain').value",
+        json!("Ab 1!@é"),
+    )
+    .await;
+
+    assert_success(
+        &execute_command(&json!({ "id": "close", "action": "close" }), &mut state).await,
+    );
+}
+
 fn native_test_fixture_html(name: &str) -> &'static str {
     match name {
         "drag_probe" => include_str!("test_fixtures/drag_probe.html"),
