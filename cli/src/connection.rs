@@ -921,6 +921,86 @@ fn kill_stale_daemon(session: &str) {
     cleanup_stale_files(session);
 }
 
+/// How long a daemon gets to answer `close`: closing saves the session and ends Chrome in well under a second, so one
+/// that is still silent after this hangs.
+const CLOSE_ANSWER_LIMIT: Duration = Duration::from_secs(10);
+
+/// Asks the session's daemon to close. A daemon that does not answer is ended together with its browser, which would
+/// otherwise stay open, signed in to whatever it was signed in to, with nothing left to close it.
+pub fn close_or_end(cmd: &Value, session: &str) -> Result<Response, String> {
+    let pid = daemon_pid(session);
+    let answer = send_with_retry(false, || {
+        send_command_once(cmd, session, Some(CLOSE_ANSWER_LIMIT))
+    });
+    let silent = match &answer {
+        Ok(resp) => resp.code.as_deref() == Some("outcome_unknown"),
+        Err(_) => true,
+    };
+    let Some(pid) = pid.filter(|_| silent) else {
+        return answer;
+    };
+    end_daemon_and_browser(pid);
+    cleanup_stale_files(session);
+    Ok(Response {
+        success: true,
+        data: Some(json!({ "closed": true, "ended": true })),
+        ..Default::default()
+    })
+}
+
+/// The running daemon the session's pid file names.
+fn daemon_pid(session: &str) -> Option<u32> {
+    fs::read_to_string(get_pid_path(session))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|pid| *pid > 1 && is_agent_browser_process(*pid))
+}
+
+/// Ends a daemon and its browser. On Windows the daemon alone holds the Job its browser runs in, so the browser goes
+/// with it. Elsewhere the browser leads a process group of its own and outlives a killed daemon, so the daemon's
+/// children are read first and each one's group ends too.
+fn end_daemon_and_browser(pid: u32) {
+    #[cfg(unix)]
+    {
+        let children = children_of(pid);
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        for (child, group) in children {
+            let target = if group == child { -child } else { child };
+            unsafe { libc::kill(target, libc::SIGKILL) };
+        }
+    }
+    #[cfg(windows)]
+    unsafe {
+        let handle = OpenProcess(1, 0, pid); // PROCESS_TERMINATE = 1
+        if handle != 0 {
+            windows_sys::Win32::System::Threading::TerminateProcess(handle, 1);
+            CloseHandle(handle);
+        }
+    }
+}
+
+/// `(pid, process group)` of a process's children.
+#[cfg(unix)]
+fn children_of(parent: u32) -> Vec<(i32, i32)> {
+    let Ok(output) = Command::new("ps")
+        .args(["-axo", "pid=,ppid=,pgid="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let mut columns = line.split_whitespace().map(str::parse::<i32>);
+            let mut next = || columns.next()?.ok();
+            let (pid, ppid, group) = (next()?, next()?, next()?);
+            (pid > 1 && ppid == parent as i32).then_some((pid, group))
+        })
+        .collect()
+}
+
 fn wait_for_daemon_exit(session: &str, timeout: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < timeout {

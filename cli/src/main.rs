@@ -37,7 +37,7 @@ use windows_sys::Win32::System::Threading::OpenProcess;
 
 use commands::{gen_id, parse_cdp_headers, parse_command, ParseError};
 use connection::{
-    cleanup_stale_files, daemon_unreachable, ensure_daemon, get_socket_dir,
+    cleanup_stale_files, close_or_end, daemon_unreachable, ensure_daemon, get_socket_dir,
     is_agent_browser_process, is_pid_alive, send_command, walk_daemons, DaemonOptions, Response,
 };
 use flags::{clean_args, parse_flags, Flags};
@@ -1343,6 +1343,54 @@ fn close_all_requested(args: &[String]) -> bool {
         .any(|arg| arg == "--all")
 }
 
+/// Closes one session. `running` says whether its daemon ran before; one started only to close it is stopped again
+/// when it does not close, so the session is left as it was found, with its stored settings.
+fn close_one(session: &str, running: bool) -> Result<(), String> {
+    if !running {
+        ensure_daemon_for(session, &DaemonOptions::bare(), true)?;
+    }
+    let cmd = json!({ "id": gen_id(), "action": "close" });
+    let resp = match close_or_end(&cmd, session) {
+        Ok(resp) if close_completed(&resp) => {
+            clear_closed_session(session);
+            return Ok(());
+        }
+        Ok(resp) => resp,
+        // Nothing answers and no daemon runs: what is left is its files.
+        Err(_) if running => {
+            cleanup_stale_files(session);
+            clear_closed_session(session);
+            return Ok(());
+        }
+        Err(e) => {
+            connection::stop_daemon(session);
+            return Err(e);
+        }
+    };
+    // Denied, waiting for confirmation or failed: still running.
+    let waiting = resp
+        .data
+        .as_ref()
+        .and_then(|d| d.get("confirmation_required"))
+        .and_then(|v| v.as_bool())
+        == Some(true);
+    if !running {
+        // A parked confirmation goes with the daemon.
+        connection::stop_daemon(session);
+        if waiting {
+            return Err(format!(
+                "close needs confirmation; run `agent-browser --session {s} close`, then `agent-browser --session {s} confirm <id>` with the id it prints",
+                s = session
+            ));
+        }
+    }
+    Err(match (resp.error, waiting) {
+        (Some(err), _) => err,
+        (None, true) => "close is waiting for confirmation".to_string(),
+        (None, false) => "Unknown error".to_string(),
+    })
+}
+
 fn run_close_all(flags: &Flags) {
     // walk_daemons auto-cleans stale .pid / .sock / .stream sidecar files and
     // separates out the standalone dashboard. We only want to send `close` to
@@ -1374,86 +1422,27 @@ fn run_close_all(flags: &Flags) {
         return;
     }
 
+    // Together, so one that hangs does not keep the others waiting.
+    let answers: Vec<Result<(), String>> = std::thread::scope(|scope| {
+        let closing: Vec<_> = sessions
+            .iter()
+            .map(|(session, pid)| scope.spawn(move || close_one(session, pid.is_some())))
+            .collect();
+        closing
+            .into_iter()
+            .map(|close| {
+                close
+                    .join()
+                    .unwrap_or_else(|_| Err("Unknown error".to_string()))
+            })
+            .collect()
+    });
     let mut closed: Vec<String> = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
-
-    for (session, pid) in &sessions {
-        if pid.is_none() {
-            if let Err(e) = ensure_daemon_for(session, &DaemonOptions::bare(), true) {
-                failed.push((session.clone(), e));
-                continue;
-            }
-        }
-        let cmd = json!({ "id": gen_id(), "action": "close" });
-        // A close whose response was lost leaves the daemon in an unknown
-        // state; force-kill it like an unreachable one.
-        let result = send_command(cmd, session).and_then(|resp| {
-            if resp.code.as_deref() == Some("outcome_unknown") {
-                Err(resp.error.unwrap_or_default())
-            } else {
-                Ok(resp)
-            }
-        });
-        match result {
-            Ok(resp) if close_completed(&resp) => {
-                clear_closed_session(session);
-                closed.push(session.clone());
-            }
-            Ok(resp) => {
-                // Denied, waiting for confirmation or failed: still running.
-                let waiting = resp
-                    .data
-                    .as_ref()
-                    .and_then(|d| d.get("confirmation_required"))
-                    .and_then(|v| v.as_bool())
-                    == Some(true);
-                let mut err = match (resp.error, waiting) {
-                    (Some(err), _) => err,
-                    (None, true) => "close is waiting for confirmation".to_string(),
-                    (None, false) => "Unknown error".to_string(),
-                };
-                if pid.is_none() {
-                    // The daemon was started only to close this session; stop
-                    // it so the session is left as it was found, with its
-                    // stored settings. A parked confirmation goes with it.
-                    connection::stop_daemon(session);
-                    if waiting {
-                        err = format!(
-                            "close needs confirmation; run `agent-browser --session {s} close`, then `agent-browser --session {s} confirm <id>` with the id it prints",
-                            s = session
-                        );
-                    }
-                }
-                failed.push((session.clone(), err));
-            }
-            Err(e) if pid.is_none() => {
-                // A daemon started only to close this session did not answer.
-                connection::stop_daemon(session);
-                failed.push((session.clone(), e));
-            }
-            Err(_) => {
-                // Daemon is unreachable despite its process existing.
-                // Force-kill the process and clean up stale files so future
-                // sessions are not poisoned.
-                let pid = &pid.unwrap_or_default();
-                if is_agent_browser_process(*pid) {
-                    #[cfg(unix)]
-                    unsafe {
-                        libc::kill(*pid as i32, libc::SIGKILL);
-                    }
-                    #[cfg(windows)]
-                    unsafe {
-                        let handle = OpenProcess(1, 0, *pid); // PROCESS_TERMINATE = 1
-                        if handle != 0 {
-                            windows_sys::Win32::System::Threading::TerminateProcess(handle, 1);
-                            CloseHandle(handle);
-                        }
-                    }
-                }
-                cleanup_stale_files(session);
-                clear_closed_session(session);
-                closed.push(session.clone());
-            }
+    for ((session, _), answer) in sessions.iter().zip(answers) {
+        match answer {
+            Ok(()) => closed.push(session.clone()),
+            Err(e) => failed.push((session.clone(), e)),
         }
     }
 
@@ -2083,6 +2072,9 @@ fn send_command_with_respawn(
     session: &str,
     daemon_opts: &DaemonOptions,
 ) -> Result<connection::Response, String> {
+    if cmd.get("action").and_then(|v| v.as_str()) == Some("close") {
+        return close_or_end(&cmd, session);
+    }
     let first_attempt = send_command(cmd.clone(), session);
     match first_attempt {
         Err(ref e) if daemon_unreachable(e) => match ensure_daemon(session, daemon_opts) {
