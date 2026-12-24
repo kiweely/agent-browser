@@ -224,6 +224,36 @@ fn close_all_clears_the_stored_settings() {
     assert!(!session.settings().exists());
 }
 
+/// A daemon that hangs answers nothing, so its process is stopped (`kill -STOP`) to stand in for one.
+#[test]
+fn close_and_close_all_end_a_daemon_that_hangs() {
+    for args in [&["close"][..], &["close", "--all"][..]] {
+        let session = Session::new();
+        session.touch(&["--allowed-domains", "example.com"]);
+        let pid = session.pid().to_string();
+        let signal = |name: &str| {
+            Command::new("kill")
+                .args([name, &pid])
+                .output()
+                .unwrap()
+                .status
+                .success()
+        };
+        assert!(signal("-STOP"));
+
+        let out = session.output(args);
+
+        assert!(out.status.success(), "{args:?} {out:?}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while signal("-0") && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!signal("-0"), "{args:?} left the daemon running");
+        assert!(!session.dir().join(format!("{SESSION}.pid")).exists());
+        assert!(!session.settings().exists());
+    }
+}
+
 #[test]
 fn batch_close_clears_the_stored_settings() {
     let session = Session::new();

@@ -3151,7 +3151,8 @@ agent-browser close - Close the browser
 
 Usage: agent-browser close [options]
 
-Closes the browser instance for the current session.
+Closes the browser instance for the current session. A daemon that does not
+answer within 10 seconds is ended together with its browser.
 
 Aliases: quit, exit
 

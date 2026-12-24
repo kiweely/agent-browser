@@ -6674,7 +6674,10 @@ mod tests {
         let flags = crate::flags::parse_flags(&cli);
         let parsed =
             crate::commands::parse_command(&crate::flags::clean_args(&cli), &flags).unwrap();
-        assert_eq!(parsed["path"], "--full-page.png");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--full-page.png")
+        );
         assert_eq!(parsed["fullPage"], true);
 
         let arguments = json!({ "selector": "--json", "ifChanged": true });
@@ -6712,7 +6715,10 @@ mod tests {
         let parsed =
             crate::commands::parse_command(&crate::flags::clean_args(&cli), &flags).unwrap();
         assert_eq!(parsed["selector"], "body");
-        assert_eq!(parsed["path"], "./shot.png");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("./shot.png")
+        );
         assert_eq!(parsed["fullPage"], true);
         assert_eq!(parsed["threshold"], json!(0.1));
     }
@@ -6743,7 +6749,11 @@ mod tests {
             let (args, _) = screenshot_command_args(&arguments).unwrap();
             assert_eq!(args, ["screenshot", expected]);
             let parsed = screenshot_path_round_trip(&arguments);
-            assert_eq!(parsed["path"], expected, "{path}");
+            assert_eq!(
+                parsed["path"],
+                crate::commands::absolute_path_arg(expected),
+                "{path}"
+            );
             assert!(parsed["selector"].is_null(), "{path}");
         }
     }
@@ -6760,7 +6770,10 @@ mod tests {
         let arguments = json!({ "selector": "@e1", "path": ".config/shot.png" });
         let parsed = screenshot_path_round_trip(&arguments);
         assert_eq!(parsed["selector"], "@e1");
-        assert_eq!(parsed["path"], ".config/shot.png");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg(".config/shot.png")
+        );
     }
 
     #[test]
@@ -6817,7 +6830,11 @@ mod tests {
             let (args, _) = screenshot_command_args(&arguments).unwrap();
             assert_eq!(args, ["screenshot", expected]);
             let parsed = screenshot_path_round_trip(&arguments);
-            assert_eq!(parsed["path"], expected, "{path}");
+            assert_eq!(
+                parsed["path"],
+                crate::commands::absolute_path_arg(expected),
+                "{path}"
+            );
             assert!(parsed["selector"].is_null(), "{path}");
         }
     }
@@ -6875,7 +6892,10 @@ mod tests {
         let parsed =
             crate::commands::parse_command(&crate::flags::clean_args(&cli), &flags).unwrap();
         assert_eq!(parsed["action"], "screenshot");
-        assert_eq!(parsed["path"], "--shot.png");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--shot.png")
+        );
 
         let arguments = json!({ "screenshotDir": "--", "extraArgs": ["--engine", "chrome"] });
         let (args, literal_start) = screenshot_command_args(&arguments).unwrap();
@@ -6925,13 +6945,19 @@ mod tests {
         let arguments = json!({ "path": "--out.pdf" });
         let parsed = parse(&arguments, pdf_args(&arguments).unwrap());
         assert_eq!(parsed["action"], "pdf");
-        assert_eq!(parsed["path"], "--out.pdf");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--out.pdf")
+        );
 
         let arguments = json!({ "selector": "--dl", "path": "--dl.txt" });
         let parsed = parse(&arguments, download_args(&arguments).unwrap());
         assert_eq!(parsed["action"], "download");
         assert_eq!(parsed["selector"], "--dl");
-        assert_eq!(parsed["path"], "--dl.txt");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--dl.txt")
+        );
 
         for (sub, action) in [
             ("save", "state_save"),
@@ -6941,7 +6967,12 @@ mod tests {
             let arguments = json!({ "path": "--state.json" });
             let parsed = parse(&arguments, state_path_args(&arguments, sub).unwrap());
             assert_eq!(parsed["action"], action);
-            assert_eq!(parsed["path"], "--state.json");
+            // `state show` takes the name of a saved state, not a path.
+            let expected = match sub {
+                "show" => "--state.json".to_string(),
+                _ => crate::commands::absolute_path_arg("--state.json"),
+            };
+            assert_eq!(parsed["path"], expected);
         }
 
         let arguments = json!({ "path": "--trace.json", "extraArgs": ["--engine", "chrome"] });
@@ -6963,7 +6994,10 @@ mod tests {
         let parsed =
             crate::commands::parse_command(&crate::flags::clean_args(&cli), &flags).unwrap();
         assert_eq!(parsed["action"], "trace_stop");
-        assert_eq!(parsed["path"], "--trace.json");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--trace.json")
+        );
 
         let arguments = json!({ "path": "--prof.json" });
         let parsed = parse(
@@ -6971,7 +7005,10 @@ mod tests {
             stop_path_args(&arguments, "profiler", "stop").unwrap(),
         );
         assert_eq!(parsed["action"], "profiler_stop");
-        assert_eq!(parsed["path"], "--prof.json");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--prof.json")
+        );
     }
 
     #[test]
@@ -7017,7 +7054,10 @@ mod tests {
             record_command_args(&arguments, "start").unwrap(),
         );
         assert_eq!(parsed["action"], "recording_start");
-        assert_eq!(parsed["path"], "--take.webm");
+        assert_eq!(
+            parsed["path"],
+            crate::commands::absolute_path_arg("--take.webm")
+        );
         assert!(parsed["url"].as_str().unwrap().ends_with("--headed"));
         assert_eq!(parsed["cursor"], true);
 
