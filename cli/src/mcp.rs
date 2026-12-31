@@ -3635,15 +3635,30 @@ fn merge_compound_batch_result(run: CliRun, press_enter: bool) -> Value {
     let Ok(Value::Array(steps)) = serde_json::from_str::<Value>(run.stdout.trim()) else {
         return tool_result_from_run(run);
     };
-    if let Some(failed) = steps
-        .iter()
-        .find(|s| s.get("success").and_then(Value::as_bool) != Some(true))
-    {
-        let err_msg = failed
+    let step_ok = |s: &Value| s.get("success").and_then(Value::as_bool) == Some(true);
+    // The action itself: the primary command, and Enter when asked for.
+    let action_steps = 1 + usize::from(press_enter);
+    let failed_at = steps.iter().position(|s| !step_ok(s));
+    let step_error = |index: usize| {
+        steps[index]
             .get("error")
             .and_then(Value::as_str)
-            .unwrap_or("Browser action failed");
-        let merged = json!({ "success": false, "error": err_msg });
+            .unwrap_or("Browser action failed")
+            .to_string()
+    };
+    if let Some(index) = failed_at.filter(|&index| index < action_steps) {
+        // The action did not complete. When the primary command ran and Enter
+        // failed, say so: the page already changed.
+        let error = if index == 0 {
+            step_error(0)
+        } else {
+            format!(
+                "{} ran, then pressing Enter failed: {}",
+                compound_step_label(&steps[0]),
+                step_error(index)
+            )
+        };
+        let merged = json!({ "success": false, "error": error });
         return tool_result_from_run(CliRun {
             exit_code: Some(1),
             stdout: merged.to_string(),
@@ -3663,7 +3678,19 @@ fn merge_compound_batch_result(run: CliRun, press_enter: bool) -> Value {
     if press_enter {
         data.insert("pressedEnter".to_string(), Value::Bool(true));
     }
-    if let Some(last) = steps
+    if let Some(index) = failed_at {
+        // The action ran and the page changed; only the wait or the snapshot
+        // asked for after it failed. Reporting the whole call as failed hid
+        // that the click, fill, key or navigation had already happened.
+        data.insert(
+            "followUpFailed".to_string(),
+            json!({
+                "ran": compound_step_label(&steps[0]),
+                "step": compound_step_label(&steps[index]),
+                "error": step_error(index),
+            }),
+        );
+    } else if let Some(last) = steps
         .last()
         .and_then(|s| s.get("result"))
         .and_then(Value::as_object)
@@ -3681,6 +3708,23 @@ fn merge_compound_batch_result(run: CliRun, press_enter: bool) -> Value {
         stdout: merged.to_string(),
         stderr: run.stderr,
     })
+}
+
+/// A compound step in the words of its command: the command name and, for an
+/// action, the element, address or key it names. Typed text is left out.
+fn compound_step_label(step: &Value) -> String {
+    let words: Vec<&str> = step
+        .get("command")
+        .and_then(Value::as_array)
+        .map(|command| command.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    match words.as_slice() {
+        [] => "The action".to_string(),
+        ["snapshot", ..] => "the snapshot".to_string(),
+        ["wait", ..] => "the wait".to_string(),
+        [name, target, ..] if !target.starts_with('-') => format!("{name} {target}"),
+        [name, ..] => name.to_string(),
+    }
 }
 
 fn call_drag(arguments: &Value) -> Result<Value, ProtocolError> {
@@ -5508,6 +5552,15 @@ fn response_text(value: &Value) -> Option<String> {
                         .and_then(|v| v.as_str())
                         .unwrap_or_default(),
                     origins.join(", ")
+                ));
+            }
+            if let Some(follow_up) = data.get("followUpFailed") {
+                let part = |key: &str| follow_up.get(key).and_then(Value::as_str).unwrap_or("");
+                return Some(format!(
+                    "{} ran. Only {} after it failed, so this reply carries no snapshot: {}",
+                    part("ran"),
+                    part("step"),
+                    part("error")
                 ));
             }
             for key in [
@@ -8424,6 +8477,71 @@ mod tests {
         assert!(data.get("refs").is_none());
         assert!(data.get("lifecycle").is_none());
         assert_eq!(res["structuredContent"]["stderr"], "");
+    }
+
+    #[test]
+    fn merge_compound_batch_result_says_the_action_ran_when_only_its_snapshot_failed() {
+        let batch = json!([
+            { "command": ["click", "@e132"], "success": true, "result": { "clicked": "@e132" } },
+            { "command": ["wait", "2500"], "success": true, "result": {} },
+            {
+                "command": ["snapshot", "-c", "-s", "main"],
+                "success": false,
+                "result": null,
+                "error": "Selector 'main' did not match any element. Selectors seen: \"#mainContent\""
+            }
+        ]);
+        let res = merge_compound_batch_result(
+            CliRun {
+                exit_code: Some(1),
+                stdout: batch.to_string(),
+                stderr: String::new(),
+            },
+            false,
+        );
+        assert_eq!(res["isError"], false);
+        let data = &res["structuredContent"]["response"]["data"];
+        assert_eq!(data["clicked"], "@e132");
+        assert!(data.get("snapshot").is_none());
+        assert_eq!(
+            res["content"][0]["text"],
+            "click @e132 ran. Only the snapshot after it failed, so this reply carries no snapshot: Selector 'main' did not match any element. Selectors seen: \"#mainContent\""
+        );
+    }
+
+    #[test]
+    fn merge_compound_batch_result_fails_when_the_action_itself_did() {
+        let failed_click = json!([
+            { "command": ["click", "@e9"], "success": false, "result": null, "error": "Unknown ref: e9." }
+        ]);
+        let res = merge_compound_batch_result(
+            CliRun {
+                exit_code: Some(1),
+                stdout: failed_click.to_string(),
+                stderr: String::new(),
+            },
+            false,
+        );
+        assert_eq!(res["isError"], true);
+        assert_eq!(res["content"][0]["text"], "Unknown ref: e9.");
+
+        let failed_enter = json!([
+            { "command": ["fill", "@e1", "Worker"], "success": true, "result": { "filled": "@e1" } },
+            { "command": ["press", "Enter"], "success": false, "result": null, "error": "The page closed." }
+        ]);
+        let res = merge_compound_batch_result(
+            CliRun {
+                exit_code: Some(1),
+                stdout: failed_enter.to_string(),
+                stderr: String::new(),
+            },
+            true,
+        );
+        assert_eq!(res["isError"], true);
+        assert_eq!(
+            res["content"][0]["text"],
+            "fill @e1 ran, then pressing Enter failed: The page closed."
+        );
     }
 
     #[test]

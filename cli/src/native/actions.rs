@@ -14428,48 +14428,67 @@ async fn handle_semantic_locator(
         .ok_or(format!("Missing '{}' parameter", param_name))?;
     let exact = cmd.get("exact").and_then(|v| v.as_bool()).unwrap_or(false);
 
-    let match_fn = if exact {
-        format!(
-            "el.textContent.trim() === {}",
-            serde_json::to_string(value).unwrap_or_default()
-        )
-    } else {
-        format!(
-            "el.textContent.includes({})",
-            serde_json::to_string(value).unwrap_or_default()
-        )
-    };
+    // Text and label matching follow the locator conventions browser
+    // automation settled on (Playwright's getByText / getByLabel): whitespace
+    // is collapsed, a plain match is a case-insensitive substring, `exact` is
+    // the whole string with its case, and what the person can see comes
+    // before what is hidden. The page's own markup decides nothing else.
+    let matcher_js = format!(
+        r#"const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
+                const want = norm({value_json});
+                const wantLower = want.toLowerCase();
+                const exact = {exact};
+                const whole = (s) => norm(s) === want;
+                const fits = (s) => exact ? whole(s) : (want !== '' && norm(s).toLowerCase().includes(wantLower));
+                const shown = (el) => el.getClientRects().length > 0
+                    && (typeof el.checkVisibility !== 'function'
+                        || el.checkVisibility({{ visibilityProperty: true, checkVisibilityCSS: true }}));
+                const best = (found) => {{
+                    const rank = ([el, text]) => (shown(el) ? 0 : 2) + (whole(text) ? 0 : 1);
+                    let pick = null;
+                    let pickRank = 4;
+                    for (const entry of found) {{
+                        const r = rank(entry);
+                        if (r < pickRank) {{ pick = entry[0]; pickRank = r; }}
+                    }}
+                    return pick;
+                }};"#,
+        value_json = serde_json::to_string(value).unwrap_or_default(),
+    );
 
     let locate_body = match strategy {
-        "label" => {
-            let value_json = serde_json::to_string(value).unwrap_or_default();
-            let matches_fn = if exact {
-                format!("(s) => !!s && s.trim() === {value_json}")
-            } else {
-                format!("(s) => !!s && s.includes({value_json})")
-            };
-            format!(
-                r#"(root) => {{
-                const matches = {matches_fn};
-                const label = Array.from(root.querySelectorAll('label')).find(el => matches(el.textContent));
-                if (label) {{
+        "label" => format!(
+            r#"(root) => {{
+                {matcher_js}
+                const found = [];
+                const bare = [];
+                for (const label of root.querySelectorAll('label')) {{
+                    if (!fits(label.textContent)) continue;
                     const forId = label.getAttribute('for');
-                    const target = forId ? root.getElementById(forId) : label.querySelector('input,select,textarea');
-                    if (target) {{ target.setAttribute('data-agent-browser-located', 'true'); return true; }}
+                    const target = label.control
+                        || (forId ? root.getElementById(forId) : null)
+                        || label.querySelector('input,select,textarea');
+                    if (target) found.push([target, label.textContent]);
+                    else bare.push([label, label.textContent]);
                 }}
-                const aria = Array.from(root.querySelectorAll('[aria-label]')).find(el => matches(el.getAttribute('aria-label')));
-                if (aria) {{ aria.setAttribute('data-agent-browser-located', 'true'); return true; }}
-                const referenced = Array.from(root.querySelectorAll('[aria-labelledby]')).find(el => {{
+                for (const el of root.querySelectorAll('[aria-label]')) {{
+                    const text = el.getAttribute('aria-label');
+                    if (fits(text)) found.push([el, text]);
+                }}
+                for (const el of root.querySelectorAll('[aria-labelledby]')) {{
                     const text = el.getAttribute('aria-labelledby').split(/\s+/)
                         .map(id => {{ const r = root.getElementById(id); return r ? r.textContent : ''; }})
                         .join(' ');
-                    return matches(text);
-                }});
-                if (referenced) {{ referenced.setAttribute('data-agent-browser-located', 'true'); return true; }}
-                return false;
+                    if (fits(text)) found.push([el, text]);
+                }}
+                // A label with no field of its own (a read-only value) is still
+                // on the page: the label itself is what there is to act on.
+                const pick = best(found) || best(bare);
+                if (!pick) return false;
+                pick.setAttribute('data-agent-browser-located', 'true');
+                return true;
             }}"#,
-            )
-        }
+        ),
         "placeholder" => format!(
             r#"(root) => {{
                 const target = {val};
@@ -14512,16 +14531,29 @@ async fn handle_semantic_locator(
         ),
         _ => format!(
             r#"(root) => {{
-                const all = root.querySelectorAll('*');
-                for (const el of all) {{
-                    if (el.children.length === 0 && {match_fn}) {{
-                        el.setAttribute('data-agent-browser-located', 'true');
-                        return true;
-                    }}
-                }}
-                return false;
+                {matcher_js}
+                // The smallest elements whose text matches: text split over
+                // child elements belongs to their parent.
+                const skipped = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'HEAD']);
+                const found = [];
+                const visit = (el) => {{
+                    if (skipped.has(el.tagName)) return false;
+                    const text = norm(el.textContent);
+                    if (want === '' || !(exact ? text.includes(want) : text.toLowerCase().includes(wantLower))) return false;
+                    let inside = false;
+                    for (const child of el.children) inside = visit(child) || inside;
+                    if (inside) return true;
+                    if (exact && text !== want) return false;
+                    found.push([el, text]);
+                    return true;
+                }};
+                const top = root.body || root.documentElement;
+                if (top) visit(top);
+                const pick = best(found);
+                if (!pick) return false;
+                pick.setAttribute('data-agent-browser-located', 'true');
+                return true;
             }}"#,
-            match_fn = match_fn,
         ),
     };
 

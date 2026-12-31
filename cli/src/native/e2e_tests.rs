@@ -6818,6 +6818,175 @@ async fn e2e_text_miss_and_wait_timeout_list_closest_texts() {
     assert_success(&resp);
 }
 
+// A snapshot scoped to an element whose content nests deeper than sixty
+// elements (Workday's task dialogs do) returns that content. The scope is read
+// as a flat list of accessibility nodes; a nested read of the DOM subtree was
+// refused beyond about sixty levels by this client and beyond about 150 by
+// Chrome.
+#[tokio::test]
+#[ignore]
+async fn e2e_scoped_snapshot_of_deeply_nested_content() {
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let html = format!(
+        "data:text/html,<html><body><main id='mainContent'>{}<button>Start Hire</button>{}</main></body></html>",
+        "<div>".repeat(300),
+        "</div>".repeat(300)
+    );
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": html }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    for (id, selector) in [("3", "#mainContent"), ("4", "body")] {
+        let resp = execute_command(
+            &json!({ "id": id, "action": "snapshot", "selector": selector }),
+            &mut state,
+        )
+        .await;
+        assert_success(&resp);
+        let snapshot = get_data(&resp)["snapshot"].as_str().unwrap_or_default();
+        assert!(snapshot.contains("button \"Start Hire\""), "{snapshot}");
+    }
+
+    // A scope with nothing accessible in it still says so.
+    let resp = execute_command(
+        &json!({ "id": "5", "action": "evaluate", "script": "document.getElementById('mainContent').setAttribute('aria-hidden', 'true')" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    let resp = execute_command(
+        &json!({ "id": "6", "action": "snapshot", "selector": "#mainContent" }),
+        &mut state,
+    )
+    .await;
+    let err = resp["error"].as_str().unwrap_or_default();
+    assert!(
+        err.starts_with(
+            "Selector '#mainContent' matched an element with nothing accessible in it."
+        ),
+        "{err}"
+    );
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
+// Text and label lookups find what the person sees: text split over child
+// elements, text and labels spaced with non-breaking spaces, the visible copy
+// before a hidden one, a whole-name match before an earlier substring match,
+// and the label that has a field when an earlier label with a longer name
+// has none.
+#[tokio::test]
+#[ignore]
+async fn e2e_text_and_label_lookups_match_what_is_shown() {
+    let mut state = DaemonState::new();
+    let resp = execute_command(
+        &json!({ "id": "1", "action": "launch", "headless": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let html = concat!(
+        "data:text/html,<html><head><script>var note = 'View All';</script></head><body>",
+        "<div id='out'></div>",
+        "<div style='display:none'><button onclick=\"out.textContent='hidden'\">View All</button></div>",
+        "<p>There are 2 errors. Use View All button for details.</p>",
+        "<button onclick=\"out.textContent='split'\"><span>View</span> <b>All</b></button>",
+        "<a href='%23' onclick=\"out.textContent='payment';return false\">One-Time Payment:&nbsp;Kevin Strand <span>- Account Executive</span></a>",
+        "<label>Prior Description for Change</label><div>None</div>",
+        "<label for='change'>Description&nbsp;for Change</label><textarea id='change'></textarea>",
+        "<div role='button' aria-label='Thu&nbsp;31 December 2026' onclick=\"out.textContent='day'\">31</div>",
+        "</body></html>"
+    );
+    let resp = execute_command(
+        &json!({ "id": "2", "action": "navigate", "url": html }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+
+    let resp = execute_command(
+        &json!({ "id": "3", "action": "getbytext", "text": "View All", "subaction": "click", "exact": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_evaluate(&mut state, "4", "out.textContent", json!("split")).await;
+
+    let resp = execute_command(
+        &json!({ "id": "5", "action": "getbytext", "text": "View All", "subaction": "click" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_evaluate(&mut state, "6", "out.textContent", json!("split")).await;
+
+    let resp = execute_command(
+        &json!({ "id": "7", "action": "getbytext", "text": "One-Time Payment: Kevin Strand - Account Executive", "subaction": "click" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_evaluate(&mut state, "8", "out.textContent", json!("payment")).await;
+
+    let resp = execute_command(
+        &json!({ "id": "9", "action": "getbylabel", "label": "Description for Change", "subaction": "fill", "value": "Payday hold" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_evaluate(
+        &mut state,
+        "10",
+        "document.getElementById('change').value",
+        json!("Payday hold"),
+    )
+    .await;
+
+    let resp = execute_command(
+        &json!({ "id": "11", "action": "getbylabel", "label": "Thu 31 December 2026", "subaction": "click" }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_evaluate(&mut state, "12", "out.textContent", json!("day")).await;
+
+    // A label with no field of its own is found as the label.
+    let resp = execute_command(
+        &json!({ "id": "14", "action": "getbylabel", "label": "Prior Description for Change", "subaction": "text", "exact": true }),
+        &mut state,
+    )
+    .await;
+    assert_success(&resp);
+    assert_eq!(get_data(&resp)["text"], "Prior Description for Change");
+
+    // What is not on the page is still a miss, with the closest texts listed.
+    let resp = execute_command(
+        &json!({ "id": "13", "action": "getbytext", "text": "View Everything", "subaction": "click", "exact": true }),
+        &mut state,
+    )
+    .await;
+    let err = resp["error"].as_str().unwrap_or_default();
+    assert!(
+        err.starts_with("No element found by text 'View Everything'. Texts seen:"),
+        "{err}"
+    );
+
+    let resp = execute_command(&json!({ "id": "99", "action": "close" }), &mut state).await;
+    assert_success(&resp);
+}
+
 // A guessed selector that is not on the page (snapshot, click, fill, get text,
 // wait) lists the page's selectors closest to it, and a role or placeholder
 // miss lists the roles or placeholders seen, so the caller can correct it.
