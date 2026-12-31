@@ -1291,37 +1291,112 @@ async fn resolve_selector_backend_ids(
         .await);
     }
 
-    // Request the full DOM subtree (depth: -1), including shadow roots
-    // (pierce), so we can collect all backendNodeIds that live under each match.
-    let describes = futures_util::future::join_all(matches.iter().map(|object_id| {
+    // The matched elements themselves, read without their subtrees.
+    let described = futures_util::future::join_all(matches.iter().map(|object_id| {
         client.send_command(
             "DOM.describeNode",
-            Some(serde_json::json!({ "objectId": object_id, "depth": -1, "pierce": true })),
+            Some(serde_json::json!({ "objectId": object_id, "depth": 0 })),
             Some(session_id),
         )
     }))
     .await;
+    // A match the page removed meanwhile contributes nothing.
+    let roots: HashMap<i64, usize> = described
+        .into_iter()
+        .enumerate()
+        .filter_map(|(match_index, node)| {
+            Some((node.ok()?["node"]["backendNodeId"].as_i64()?, match_index))
+        })
+        .collect();
+    if roots.is_empty() {
+        return Ok(HashMap::new());
+    }
 
-    let mut ids: HashMap<i64, usize> = HashMap::new();
-    for (match_index, describe) in describes.into_iter().enumerate() {
-        // A page that detaches a matched node while the others are described
-        // loses only that node, not the whole snapshot.
-        let Ok(describe) = describe else { continue };
-        if let Some(root_node) = describe.get("node") {
-            let mut subtree = std::collections::HashSet::new();
-            collect_backend_node_ids(root_node, &mut subtree);
-            for id in subtree {
-                ids.entry(id).or_insert(match_index);
+    // Everything under them comes from one flat listing of the page's nodes,
+    // each with the index of its parent. Reading a matched subtree as a tree
+    // (DOM.describeNode with depth -1) nests the reply as deep as the page,
+    // and neither side accepts that: this client stopped at 128 JSON levels,
+    // about sixty elements deep, which Workday's task dialogs exceed, and
+    // Chrome itself stops at about 150 elements.
+    let listing: DomListing = client
+        .send_command_typed_raw(
+            "DOMSnapshot.captureSnapshot",
+            &serde_json::json!({ "computedStyles": [] }),
+            Some(session_id),
+        )
+        .await?;
+    Ok(listing.nodes_under(&roots))
+}
+
+/// The reply of `DOMSnapshot.captureSnapshot`, reduced to the shape of the
+/// page: per document, every node's backendNodeId and its parent's index.
+#[derive(serde::Deserialize)]
+struct DomListing {
+    documents: Vec<DomListingDocument>,
+}
+
+#[derive(serde::Deserialize)]
+struct DomListingDocument {
+    nodes: DomListingNodes,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DomListingNodes {
+    #[serde(default)]
+    parent_index: Vec<i64>,
+    #[serde(default)]
+    backend_node_id: Vec<i64>,
+    /// Frame owners and the documents they hold, as parallel lists.
+    content_document_index: Option<DomListingRare>,
+}
+
+#[derive(serde::Deserialize)]
+struct DomListingRare {
+    index: Vec<usize>,
+    value: Vec<usize>,
+}
+
+impl DomListing {
+    /// backendNodeIds of `roots` and of every node below them, shadow roots
+    /// and frame documents included, each mapped to its root's match index.
+    /// Nodes are listed parents first, and a frame's document after its owner.
+    fn nodes_under(&self, roots: &HashMap<i64, usize>) -> HashMap<i64, usize> {
+        let mut ids = HashMap::new();
+        // The match a whole document belongs to, when its frame is in a match.
+        let mut document_match: HashMap<usize, usize> = HashMap::new();
+        for (document_index, document) in self.documents.iter().enumerate() {
+            let nodes = &document.nodes;
+            let inherited = document_match.get(&document_index).copied();
+            let mut under: Vec<Option<usize>> = Vec::with_capacity(nodes.backend_node_id.len());
+            for (index, &backend_id) in nodes.backend_node_id.iter().enumerate() {
+                let parent = nodes
+                    .parent_index
+                    .get(index)
+                    .and_then(|&parent| usize::try_from(parent).ok());
+                let from_parent = match parent {
+                    Some(parent) => under.get(parent).copied().flatten(),
+                    None => inherited,
+                };
+                // An outer match covers a match nested inside it.
+                let match_index = from_parent.or_else(|| roots.get(&backend_id).copied());
+                if let Some(match_index) = match_index {
+                    ids.entry(backend_id).or_insert(match_index);
+                }
+                under.push(match_index);
+            }
+            if let Some(frames) = &nodes.content_document_index {
+                for (&owner, &content_document) in frames.index.iter().zip(&frames.value) {
+                    if let Some(match_index) = under.get(owner).copied().flatten() {
+                        document_match
+                            .entry(content_document)
+                            .or_insert(match_index);
+                    }
+                }
             }
         }
+        ids
     }
-    if ids.is_empty() {
-        return Err(format!(
-            "Could not resolve backendNodeId for selector '{}'",
-            selector
-        ));
-    }
-    Ok(ids)
 }
 
 /// Object ids of the elements held by a remote JS array, in index order.
@@ -2113,31 +2188,44 @@ fn build_dedup_set(ref_map: &RefMap) -> std::collections::HashSet<String> {
         .collect()
 }
 
-/// Recursively collect all `backendNodeId` values from a CDP DOM node tree
-/// (as returned by `DOM.describeNode` with `depth: -1`).
-fn collect_backend_node_ids(node: &Value, ids: &mut std::collections::HashSet<i64>) {
-    if let Some(id) = node.get("backendNodeId").and_then(|v| v.as_i64()) {
-        ids.insert(id);
-    }
-    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
-        for child in children {
-            collect_backend_node_ids(child, ids);
-        }
-    }
-    // Shadow DOM and content documents
-    if let Some(shadow) = node.get("shadowRoots").and_then(|v| v.as_array()) {
-        for child in shadow {
-            collect_backend_node_ids(child, ids);
-        }
-    }
-    if let Some(doc) = node.get("contentDocument") {
-        collect_backend_node_ids(doc, ids);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dom_listing_collects_a_match_with_its_subtree_and_frame_document() {
+        // Document 0: html(1) > body(2) > [main(3) > [div(4) > iframe(5)], aside(6)].
+        // Document 1, held by the iframe: html(10) > button(11).
+        let listing: DomListing = serde_json::from_value(serde_json::json!({
+            "documents": [
+                { "nodes": {
+                    "parentIndex": [-1, 0, 1, 2, 3, 1],
+                    "backendNodeId": [1, 2, 3, 4, 5, 6],
+                    "contentDocumentIndex": { "index": [4], "value": [1] },
+                    "nodeName": [0, 0, 0, 0, 0, 0]
+                }, "layout": {} },
+                { "nodes": { "parentIndex": [-1, 0], "backendNodeId": [10, 11] } }
+            ],
+            "strings": ["DIV"]
+        }))
+        .unwrap();
+
+        let ids = listing.nodes_under(&HashMap::from([(3, 0), (4, 1), (6, 2)]));
+        let mut under_main: Vec<i64> = ids
+            .iter()
+            .filter(|(_, &m)| m == 0)
+            .map(|(&id, _)| id)
+            .collect();
+        under_main.sort_unstable();
+        assert_eq!(
+            under_main,
+            vec![3, 4, 5, 10, 11],
+            "a nested match stays with the outer one"
+        );
+        assert_eq!(ids.get(&6), Some(&2));
+        assert!(!ids.contains_key(&1) && !ids.contains_key(&2));
+        assert!(listing.nodes_under(&HashMap::from([(99, 0)])).is_empty());
+    }
 
     #[test]
     fn loader_replaced_detects_a_document_swapped_during_capture() {
