@@ -2727,13 +2727,13 @@ fn parse_command_inner(
         "batch" => {
             let bail = rest.contains(&"--bail");
             let omit_command = rest.contains(&"--omit-command");
+            let hold_actions = rest.contains(&"--hold-actions");
             let commands: Vec<&str> = rest
                 .iter()
-                .filter(|a| **a != "--bail" && **a != "--omit-command")
+                .filter(|a| !matches!(**a, "--bail" | "--omit-command" | "--hold-actions"))
                 .copied()
                 .collect();
-            let mut cmd =
-                json!({ "id": id, "action": "batch", "bail": bail, "omitCommand": omit_command });
+            let mut cmd = json!({ "id": id, "action": "batch", "bail": bail, "omitCommand": omit_command, "holdActions": hold_actions });
             if !commands.is_empty() {
                 cmd["commands"] = json!(commands);
             }

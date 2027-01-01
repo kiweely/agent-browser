@@ -1826,7 +1826,7 @@ fn parity_tools() -> Vec<Value> {
             TOOL_BATCH,
             "Batch",
             "Run multiple commands sequentially. Unknown commands and subcommands return errors. Only commands that treat -- as the end of options accept it before a dash-leading literal argument inside a command array; other commands may receive -- as data. Set global flags on the batch invocation or MCP server, not inside command arrays. Closing with --all must run outside a batch. A batch containing only get cdp-url commands never launches a browser.",
-            json!({ "commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "minItems": 1 }, "bail": { "type": "boolean" }, "omitCommand": { "type": "boolean", "description": "Replace only command arrays with a stable zero-based input index. Does not make output safe for secrets: errors and response data are unchanged; type echoes typed text, and get value/eval may return input values." } }),
+            json!({ "commands": { "type": "array", "items": { "type": "array", "items": { "type": "string" }, "minItems": 1 }, "minItems": 1 }, "bail": { "type": "boolean", "description": "Left out, a failed step holds the later steps that act on the page (clicks, keys, fills, scripts, navigation); snapshots, reads and waits still run. true stops at the first failure. false runs every step whatever fails." }, "omitCommand": { "type": "boolean", "description": "Replace only command arrays with a stable zero-based input index. Does not make output safe for secrets: errors and response data are unchanged; type echoes typed text, and get value/eval may return input values." } }),
             &["commands"],
         ),
         tool(
@@ -4675,8 +4675,10 @@ fn call_batch(arguments: &Value) -> Result<Value, ProtocolError> {
         parsed_commands.push(args);
     }
     let mut args = vec!["batch".to_string()];
-    if optional_bool(arguments, "bail")?.unwrap_or(false) {
-        args.push("--bail".to_string());
+    match optional_bool(arguments, "bail")? {
+        Some(true) => args.push("--bail".to_string()),
+        Some(false) => {}
+        None => args.push("--hold-actions".to_string()),
     }
     if optional_bool(arguments, "omitCommand")?.unwrap_or(false) {
         args.push("--omit-command".to_string());

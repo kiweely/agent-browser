@@ -4469,6 +4469,7 @@ run the command outside the batch instead.
 Options:
   --bail               Stop on first error (default: continue all commands)
   --json               Output results as a JSON array
+  --hold-actions       After a failed command, run only commands that look at the page or wait
   --omit-command       With --json, replace each command array with a zero-based `index` field
 
 Argument Mode:

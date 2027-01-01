@@ -2020,7 +2020,18 @@ fn main() {
                     .collect::<Vec<Vec<String>>>()
             })
             .or_else(|| serde_json::from_value(cmd.get("argv")?.clone()).ok());
-        run_batch(&flags, &daemon_opts, bail, omit_command, arg_commands);
+        let hold_actions = cmd
+            .get("holdActions")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        run_batch(
+            &flags,
+            &daemon_opts,
+            bail,
+            omit_command,
+            hold_actions,
+            arg_commands,
+        );
         return;
     }
 
@@ -2125,6 +2136,7 @@ fn run_batch(
     daemon_opts: &DaemonOptions,
     bail: bool,
     omit_command: bool,
+    hold_actions: bool,
     arg_commands: Option<Vec<Vec<String>>>,
 ) {
     let commands: Vec<Vec<String>> = arg_commands.unwrap_or_else(|| read_batch_stdin(flags));
@@ -2140,6 +2152,7 @@ fn run_batch(
 
     let mut results: Vec<serde_json::Value> = Vec::new();
     let mut had_error = false;
+    let mut first_failure: Option<usize> = None;
     let mut relaunch_applied = false;
 
     for (i, cmd_args) in commands.iter().enumerate() {
@@ -2159,6 +2172,7 @@ fn run_batch(
             }
             Err(e) => {
                 had_error = true;
+                first_failure.get_or_insert(i);
                 if flags.json {
                     let mut result = batch_result_identity(i, cmd_args, omit_command);
                     result["success"] = json!(false);
@@ -2192,6 +2206,21 @@ fn run_batch(
             .get("action")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
+        if hold_actions {
+            if let Some(failed) = first_failure.filter(|_| !only_observes(action.as_deref())) {
+                let error = held_step_error(failed);
+                if flags.json {
+                    let mut result = batch_result_identity(i, cmd_args, omit_command);
+                    result["success"] = json!(false);
+                    result["skipped"] = json!(true);
+                    result["error"] = json!(error);
+                    results.push(result);
+                } else {
+                    eprintln!("{} Command {}: {}", color::error_indicator(), i + 1, error);
+                }
+                continue;
+            }
+        }
         attach_plugins_to_command(&mut parsed, &flags.plugins);
         let settings = batch_item_settings(flags, &parsed, relaunch_applied);
         if let Some(wire) = settings.to_wire() {
@@ -2230,6 +2259,7 @@ fn run_batch(
                 }
                 if !resp.success {
                     had_error = true;
+                    first_failure.get_or_insert(i);
                     if bail {
                         if !flags.json {
                             exit(1);
@@ -2240,6 +2270,7 @@ fn run_batch(
             }
             Err(e) => {
                 had_error = true;
+                first_failure.get_or_insert(i);
                 if flags.json {
                     let mut result = batch_result_identity(i, cmd_args, omit_command);
                     result["success"] = json!(false);
@@ -2270,6 +2301,49 @@ fn run_batch(
     }
 }
 
+/// Whether a command only looks at the page or waits for it. Anything else may act on it: a click, a key, a script, a
+/// navigation, a `find` with its action.
+fn only_observes(action: Option<&str>) -> bool {
+    matches!(
+        action,
+        Some(
+            "snapshot"
+                | "screenshot"
+                | "wait"
+                | "waitforurl"
+                | "waitforloadstate"
+                | "waitforfunction"
+                | "read"
+                | "gettext"
+                | "innerhtml"
+                | "inputvalue"
+                | "getattribute"
+                | "url"
+                | "title"
+                | "count"
+                | "boundingbox"
+                | "styles"
+                | "isvisible"
+                | "isenabled"
+                | "ischecked"
+                | "console"
+                | "errors"
+                | "requests"
+                | "request_detail"
+                | "tab_list"
+                | "cdp_url"
+        )
+    )
+}
+
+fn held_step_error(failed: usize) -> String {
+    format!(
+        "Not run: step {} failed, so this could act on a page that step never reached. \
+         Look at the page, then send the steps that still apply. bail: false runs every step whatever fails.",
+        failed + 1
+    )
+}
+
 fn batch_result_identity(
     index: usize,
     command: &[String],
@@ -2284,6 +2358,27 @@ fn batch_result_identity(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn test_only_looking_and_waiting_go_on_after_a_failed_step() {
+        for action in ["snapshot", "screenshot", "wait", "gettext", "tab_list"] {
+            assert!(super::only_observes(Some(action)), "{action}");
+        }
+        for action in [
+            "click",
+            "fill",
+            "press",
+            "keyboard",
+            "evaluate",
+            "navigate",
+            "getbyrole",
+            "close",
+        ] {
+            assert!(!super::only_observes(Some(action)), "{action}");
+        }
+        assert!(!super::only_observes(None));
+        assert!(super::held_step_error(0).contains("step 1 failed"));
+    }
+
     #[test]
     fn test_validate_allowed_domains_flag_absent_or_real_is_ok() {
         let mut flags = parse_flags(&[]);
