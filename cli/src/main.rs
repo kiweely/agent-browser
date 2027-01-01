@@ -2206,7 +2206,12 @@ fn run_batch(
             .get("action")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string());
-        if hold_actions {
+        // A script after a failed step runs as long as it only reads; the browser refuses the rest.
+        let reading_script =
+            first_failure.filter(|_| hold_actions && action.as_deref() == Some("evaluate"));
+        if reading_script.is_some() {
+            parsed["onlyReads"] = json!(true);
+        } else if hold_actions {
             if let Some(failed) = first_failure.filter(|_| !only_observes(action.as_deref())) {
                 let error = held_step_error(failed);
                 if flags.json {
@@ -2228,7 +2233,15 @@ fn run_batch(
         }
 
         match send_command_with_respawn(parsed, &flags.session, daemon_opts) {
-            Ok(resp) => {
+            Ok(mut resp) => {
+                let refused = reading_script.filter(|_| {
+                    resp.error
+                        .as_deref()
+                        .is_some_and(|e| e.contains(native::browser::SIDE_EFFECT_REFUSED))
+                });
+                if let Some(failed) = refused {
+                    resp.error = Some(held_step_error(failed));
+                }
                 if action.as_deref() == Some("close") && close_completed(&resp) {
                     clear_closed_session(&flags.session);
                 }
@@ -2238,6 +2251,9 @@ fn run_batch(
                     result["success"] = json!(resp.success);
                     result["result"] = json!(resp.data);
                     result["error"] = json!(resp.error);
+                    if refused.is_some() {
+                        result["skipped"] = json!(true);
+                    }
                     // Match the single-command `Response` serialization,
                     // which only emits `code` when set (e.g. `tab_gone`).
                     // Without this, machine-readable error codes are
@@ -2301,8 +2317,8 @@ fn run_batch(
     }
 }
 
-/// Whether a command only looks at the page or waits for it. Anything else may act on it: a click, a key, a script, a
-/// navigation, a `find` with its action.
+/// Whether a command only looks at the page or waits for it. Anything else may act on it: a click, a key, a
+/// navigation, a `find` with its action. A script is asked of the browser, which runs it as long as it only reads.
 fn only_observes(action: Option<&str>) -> bool {
     matches!(
         action,

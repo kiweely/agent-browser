@@ -8397,6 +8397,11 @@ async fn handle_content(state: &mut DaemonState) -> Result<Value, String> {
 }
 
 async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, String> {
+    // A batch step after a failed one may only read (`run_batch`). Only Chrome can hold a script to that.
+    let only_reads = cmd.get("onlyReads").and_then(Value::as_bool) == Some(true);
+    if only_reads && (state.engine != "chrome" || state.browser.is_none()) {
+        return Err(super::browser::SIDE_EFFECT_REFUSED.to_string());
+    }
     if let Some(ref wb) = state.webdriver_backend {
         if state.browser.is_none() {
             let script = cmd
@@ -8434,7 +8439,7 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
             };
             let result = if host.is_dedicated_session {
                 let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
-                mgr.evaluate_remote_object_in(script, &host.session_id)
+                mgr.eval_remote_object_as(&host.session_id, script, None, only_reads)
                     .await?
             } else {
                 let known = state
@@ -8445,7 +8450,7 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
                     Some(id) => {
                         let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
                         match mgr
-                            .eval_remote_object_in_context(&host.session_id, script, id)
+                            .eval_remote_object_as(&host.session_id, script, Some(id), only_reads)
                             .await
                         {
                             Ok(obj) => Some(obj),
@@ -8474,8 +8479,13 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
                             .frame_contexts
                             .insert((host.session_id.clone(), frame_id.clone()), fresh_id);
                         let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
-                        mgr.eval_remote_object_in_context(&host.session_id, script, fresh_id)
-                            .await?
+                        mgr.eval_remote_object_as(
+                            &host.session_id,
+                            script,
+                            Some(fresh_id),
+                            only_reads,
+                        )
+                        .await?
                     }
                 }
             };
@@ -8501,7 +8511,10 @@ async fn handle_evaluate(cmd: &Value, state: &mut DaemonState) -> Result<Value, 
         }
         None => {
             let mgr = state.browser.as_ref().ok_or("Browser not launched")?;
-            let result = mgr.evaluate_remote_object(script).await?;
+            let session_id = mgr.active_session_id()?.to_string();
+            let result = mgr
+                .eval_remote_object_as(&session_id, script, None, only_reads)
+                .await?;
             let url = mgr.get_url().await.unwrap_or_default();
             (result, Some(url))
         }

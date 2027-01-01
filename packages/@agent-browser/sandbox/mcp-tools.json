@@ -227,7 +227,7 @@
       "inputSchema": {
         "properties": {
           "bail": {
-            "description": "Left out, a failed step holds the later steps that act on the page (clicks, keys, fills, scripts, navigation); snapshots, reads and waits still run. true stops at the first failure. false runs every step whatever fails.",
+            "description": "Left out, a failed step holds the later steps that act on the page (clicks, keys, fills, navigation, scripts that change anything); snapshots, reads, waits and scripts that only read still run. true stops at the first failure. false runs every step whatever fails.",
             "type": "boolean"
           },
           "commands": {
