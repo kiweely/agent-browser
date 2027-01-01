@@ -19,6 +19,8 @@ use super::tab_binding;
 
 /// `navigator.maxTouchPoints` reported while touch emulation is enabled.
 pub const TOUCH_POINTS: u32 = 5;
+/// What Chrome says of a script run with `throwOnSideEffect` at the step that would change something.
+pub const SIDE_EFFECT_REFUSED: &str = "Possible side-effect in debug-evaluate";
 
 // ---------------------------------------------------------------------------
 // Launch validation
@@ -1889,11 +1891,27 @@ impl BrowserManager {
         script: &str,
         context_id: Option<i64>,
     ) -> Result<RemoteObject, String> {
+        self.eval_remote_object_as(session_id, script, context_id, false)
+            .await
+    }
+
+    /// `only_reads`: Chrome itself ends the script at its first step that would change anything
+    /// ([`SIDE_EFFECT_REFUSED`]). Waiting for a promise counts as one, so a promise is not waited for.
+    pub(crate) async fn eval_remote_object_as(
+        &self,
+        session_id: &str,
+        script: &str,
+        context_id: Option<i64>,
+        only_reads: bool,
+    ) -> Result<RemoteObject, String> {
         let mut params = json!({
             "expression": script,
             "returnByValue": true,
-            "awaitPromise": true,
+            "awaitPromise": !only_reads,
         });
+        if only_reads {
+            params["throwOnSideEffect"] = json!(true);
+        }
         if let Some(id) = context_id {
             params["contextId"] = json!(id);
         }
